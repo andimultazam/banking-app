@@ -3,6 +3,8 @@ package domain
 import (
 	"errors"
 	"fmt"
+
+	"github.com/google/uuid"
 )
 
 var (
@@ -32,3 +34,33 @@ func (a Account) Validate() error {
 	}
 	return nil
 }
+
+// AccountFactory builds new accounts, owning ID generation so callers never
+// mint an ID themselves. The zero value is usable and produces random IDs;
+// tests set NewID to get deterministic ones.
+type AccountFactory struct {
+	NewID func() string
+}
+
+// New builds a valid account with a freshly generated ID. The opening
+// balance may not be negative: an account is not born overdrawn.
+func (f AccountFactory) New(owner string, opening Money) (Account, error) {
+	newID := f.NewID
+	if newID == nil {
+		newID = randomID
+	}
+	a := Account{ID: newID(), Owner: owner, Balance: opening}
+	if err := a.Validate(); err != nil {
+		return Account{}, err
+	}
+	if a.Balance.Amount() < 0 {
+		return Account{}, fmt.Errorf("%w: negative opening balance %s", ErrInvalidAccount, opening)
+	}
+	return a, nil
+}
+
+// randomID returns a UUIDv7: a 48-bit millisecond timestamp followed by random
+// bits, so IDs are unguessable but still sort into creation order, in the
+// string form too. NewV7 only fails if the system CSPRNG does, which is not a
+// condition this process can carry on through.
+func randomID() string { return uuid.Must(uuid.NewV7()).String() }
