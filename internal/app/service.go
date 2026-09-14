@@ -68,3 +68,18 @@ func (s *BankingService) Balance(id string) (domain.Money, error) {
 func (s *BankingService) History(id string) ([]domain.Entry, error) {
 	return s.accountRepo.Entries(id)
 }
+
+// Withdraw records a debit on the account's ledger and returns the new entry.
+// It is refused if it would overdraw the account.
+//
+// The balance is read and the entry recorded under one lock inside Append, so
+// two withdrawals cannot both see the same money and both take it.
+func (s *BankingService) Withdraw(id, amount, currency string) (domain.Entry, error) {
+	debit, err := domain.ParseMoney(amount + " " + currency)
+	if err != nil {
+		return domain.Entry{}, err
+	}
+	return s.accountRepo.Append(id, func(balance domain.Money) (domain.Entry, error) {
+		return domain.Withdraw(id, debit, balance)
+	})
+}

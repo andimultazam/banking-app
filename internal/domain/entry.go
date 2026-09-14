@@ -62,3 +62,30 @@ func (e Entry) Validate() error {
 	}
 	return nil
 }
+
+// Withdraw builds an entry that debits the account. amount is the positive sum
+// to take out; the entry records it as a negative, because the ledger only
+// stores signed movements.
+//
+// balance is the balance the withdrawal will apply to, and the withdrawal is
+// refused if it would leave that balance below zero. The caller must read that
+// balance under the same lock that records the entry, or two withdrawals can
+// each see enough money and both succeed. Repository.Append exists to make
+// that hard to get wrong.
+func Withdraw(accountID string, amount, balance Money) (Entry, error) {
+	if amount.Amount() <= 0 {
+		return Entry{}, fmt.Errorf("%w: withdrawal must be positive, got %s", ErrInvalidAmount, amount)
+	}
+	debit, err := amount.Neg()
+	if err != nil {
+		return Entry{}, err
+	}
+	remaining, err := balance.Add(debit)
+	if err != nil {
+		return Entry{}, err
+	}
+	if remaining.Amount() < 0 {
+		return Entry{}, fmt.Errorf("%w: balance is %s, cannot withdraw %s", ErrInsufficientFunds, balance, amount)
+	}
+	return NewEntry(accountID, debit)
+}

@@ -8,11 +8,12 @@ import (
 )
 
 var (
-	ErrAccountNotFound = errors.New("account not found")
-	ErrAccountExists   = errors.New("account already exists")
-	ErrInvalidAccount  = errors.New("invalid account")
-	ErrInvalidAmount   = errors.New("invalid amount")
-	ErrInvalidEntry    = errors.New("invalid entry")
+	ErrAccountNotFound   = errors.New("account not found")
+	ErrAccountExists     = errors.New("account already exists")
+	ErrInvalidAccount    = errors.New("invalid account")
+	ErrInvalidAmount     = errors.New("invalid amount")
+	ErrInvalidEntry      = errors.New("invalid entry")
+	ErrInsufficientFunds = errors.New("insufficient funds")
 )
 
 // Account identifies a ledger and the currency it is denominated in. It holds

@@ -485,3 +485,195 @@ func TestBalanceConcurrentWithDeposits(t *testing.T) {
 		t.Errorf("final balance = %s, want 100.00 USD", got)
 	}
 }
+
+func TestWithdraw(t *testing.T) {
+	tests := map[string]struct {
+		opening, amount, currency, want string
+	}{
+		"part of the balance": {"100.00 USD", "30.00", "USD", "70.00 USD"},
+		"the whole balance":   {"100.00 USD", "100.00", "USD", "0.00 USD"},
+		"no decimal point":    {"100.00 USD", "50", "USD", "50.00 USD"},
+		"sub-cent":            {"1.00 USD", "0.000001", "USD", "0.999999 USD"},
+		"non-USD currency":    {"1000.00 IDR", "250.00", "IDR", "750.00 IDR"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			s := newService()
+			account := openTestAccount(t, s, tt.opening)
+
+			got, err := s.Withdraw(account.ID, tt.amount, tt.currency)
+			if err != nil {
+				t.Fatalf("Withdraw(%q, %q): %v", tt.amount, tt.currency, err)
+			}
+			if got.Amount.Amount() >= 0 {
+				t.Errorf("entry amount = %s, want a negative movement", got.Amount)
+			}
+			if balance := balanceOf(t, s, account.ID); balance != tt.want {
+				t.Errorf("balance = %s, want %s", balance, tt.want)
+			}
+			history, _ := s.History(account.ID)
+			if len(history) != 2 {
+				t.Fatalf("got %d entries, want 2", len(history))
+			}
+			if history[1].ID != got.ID {
+				t.Errorf("last entry = %s, want the returned %s", history[1].ID, got.ID)
+			}
+		})
+	}
+}
+
+func TestWithdrawRejects(t *testing.T) {
+	tests := map[string]struct {
+		amount, currency string
+		want             error
+	}{
+		"one unit too much": {"100.000001", "USD", domain.ErrInsufficientFunds},
+		"far too much":      {"1000.00", "USD", domain.ErrInsufficientFunds},
+		"zero":              {"0.00", "USD", domain.ErrInvalidAmount},
+		"negative":          {"-1.00", "USD", domain.ErrInvalidAmount},
+		"currency mismatch": {"1.00", "EUR", domain.ErrCurrencyMismatch},
+		"unknown currency":  {"1.00", "ABC", domain.ErrInvalidCurrency},
+		"not a number":      {"abc", "USD", domain.ErrInvalidMoney},
+		"empty amount":      {"", "USD", domain.ErrInvalidMoney},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			s := newService()
+			account := openTestAccount(t, s, "100.00 USD")
+
+			if _, err := s.Withdraw(account.ID, tt.amount, tt.currency); !errors.Is(err, tt.want) {
+				t.Fatalf("Withdraw(%q, %q) error = %v, want %v", tt.amount, tt.currency, err, tt.want)
+			}
+			// A refused withdrawal must leave no trace: no entry, same balance.
+			if balance := balanceOf(t, s, account.ID); balance != "100.00 USD" {
+				t.Errorf("balance = %s, want 100.00 USD", balance)
+			}
+			if history, _ := s.History(account.ID); len(history) != 1 {
+				t.Errorf("got %d entries, want 1", len(history))
+			}
+		})
+	}
+}
+
+func TestWithdrawUnknownAccount(t *testing.T) {
+	s := newService()
+	if _, err := s.Withdraw("nope", "1.00", "USD"); !errors.Is(err, domain.ErrAccountNotFound) {
+		t.Errorf("Withdraw error = %v, want ErrAccountNotFound", err)
+	}
+}
+
+func TestWithdrawThenDeposit(t *testing.T) {
+	s := newService()
+	account := openTestAccount(t, s, "100.00 USD")
+
+	// Emptying the account must not close it off to further use.
+	if _, err := s.Withdraw(account.ID, "100.00", "USD"); err != nil {
+		t.Fatalf("Withdraw: %v", err)
+	}
+	if _, err := s.Withdraw(account.ID, "0.000001", "USD"); !errors.Is(err, domain.ErrInsufficientFunds) {
+		t.Errorf("withdrawing from an empty account: %v, want ErrInsufficientFunds", err)
+	}
+	if _, err := s.Deposit(account.ID, "5.00", "USD"); err != nil {
+		t.Fatalf("Deposit: %v", err)
+	}
+	if balance := balanceOf(t, s, account.ID); balance != "5.00 USD" {
+		t.Errorf("balance = %s, want 5.00 USD", balance)
+	}
+	if _, err := s.Withdraw(account.ID, "5.00", "USD"); err != nil {
+		t.Fatalf("Withdraw after deposit: %v", err)
+	}
+}
+
+// The guard against overdrawing only holds if the balance is read and the
+// entry recorded under one lock. If the check moved outside Append, every
+// withdrawal here would see the full opening balance and all 200 would succeed.
+func TestWithdrawConcurrentCannotOverdraw(t *testing.T) {
+	s := newService()
+	account := openTestAccount(t, s, "100.00 USD")
+
+	const attempts = 200 // twice what the balance can cover
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	var succeeded, refused int
+
+	for range attempts {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := s.Withdraw(account.ID, "1.00", "USD")
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case err == nil:
+				succeeded++
+			case errors.Is(err, domain.ErrInsufficientFunds):
+				refused++
+			default:
+				t.Errorf("Withdraw: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+
+	if succeeded != 100 {
+		t.Errorf("%d withdrawals succeeded, want exactly 100", succeeded)
+	}
+	if refused != attempts-100 {
+		t.Errorf("%d withdrawals refused, want %d", refused, attempts-100)
+	}
+	balance, err := s.Balance(account.ID)
+	if err != nil {
+		t.Fatalf("Balance: %v", err)
+	}
+	if balance.Amount() < 0 {
+		t.Errorf("account overdrawn: %s", balance)
+	}
+	if balance.String() != "0.00 USD" {
+		t.Errorf("balance = %s, want 0.00 USD", balance)
+	}
+	if history, _ := s.History(account.ID); len(history) != succeeded+1 {
+		t.Errorf("got %d entries, want %d (successes plus the opening)", len(history), succeeded+1)
+	}
+}
+
+// Deposits and withdrawals racing each other must still leave the ledger and
+// the balance agreeing, and must never dip below zero along the way.
+func TestWithdrawConcurrentWithDeposits(t *testing.T) {
+	s := newService()
+	account := openTestAccount(t, s, "100.00 USD")
+
+	const n = 100
+	var wg sync.WaitGroup
+	for range n {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			if _, err := s.Deposit(account.ID, "1.00", "USD"); err != nil {
+				t.Errorf("Deposit: %v", err)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if _, err := s.Withdraw(account.ID, "1.00", "USD"); err != nil && !errors.Is(err, domain.ErrInsufficientFunds) {
+				t.Errorf("Withdraw: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+
+	history, err := s.History(account.ID)
+	if err != nil {
+		t.Fatalf("History: %v", err)
+	}
+	sum, err := domain.Account{ID: account.ID, Owner: account.Owner, Currency: account.Currency}.Balance(history)
+	if err != nil {
+		t.Fatalf("folding history: %v", err)
+	}
+	balance, _ := s.Balance(account.ID)
+	if balance.String() != sum.String() {
+		t.Errorf("balance %s disagrees with the ledger sum %s", balance, sum)
+	}
+	if balance.Amount() < 0 {
+		t.Errorf("account overdrawn: %s", balance)
+	}
+}

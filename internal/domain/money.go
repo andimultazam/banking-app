@@ -166,6 +166,15 @@ func (m Money) Sub(o Money) (Money, error) {
 	return m.Add(Money{amount: -o.amount, currency: o.currency})
 }
 
+// Neg returns -m. The most negative amount has no positive counterpart, so it
+// is reported as an overflow rather than silently staying negative.
+func (m Money) Neg() (Money, error) {
+	if m.amount == math.MinInt64 {
+		return Money{}, fmt.Errorf("%w: -(%s)", ErrOverflow, m)
+	}
+	return Money{amount: -m.amount, currency: m.currency}, nil
+}
+
 // Cmp reports -1 if m < o, 0 if equal, +1 if m > o. Currencies must match.
 func (m Money) Cmp(o Money) (int, error) {
 	if m.currency != o.currency {

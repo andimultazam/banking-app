@@ -244,3 +244,33 @@ func TestParseCurrency(t *testing.T) {
 		}
 	}
 }
+
+func TestNeg(t *testing.T) {
+	tests := map[string]string{
+		"1.00 USD":     "-1.00 USD",
+		"-1.00 USD":    "1.00 USD",
+		"0.00 USD":     "0.00 USD",
+		"0.000001 EUR": "-0.000001 EUR",
+	}
+	for in, want := range tests {
+		t.Run(in, func(t *testing.T) {
+			got, err := mustParse(t, in).Neg()
+			if err != nil {
+				t.Fatalf("Neg: %v", err)
+			}
+			if got.String() != want {
+				t.Errorf("Neg(%s) = %s, want %s", in, got, want)
+			}
+		})
+	}
+}
+
+func TestNegOverflow(t *testing.T) {
+	min, err := New(math.MinInt64, "USD")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, err := min.Neg(); !errors.Is(err, ErrOverflow) {
+		t.Errorf("Neg(min) error = %v, want ErrOverflow", err)
+	}
+}
