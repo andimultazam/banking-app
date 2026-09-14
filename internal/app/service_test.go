@@ -202,3 +202,120 @@ func TestOpenAccountConcurrent(t *testing.T) {
 		}
 	}
 }
+
+func openTestAccount(t *testing.T, s *BankingService, balance string) domain.Account {
+	t.Helper()
+	account, err := s.OpenAccount("alice", money(t, balance))
+	if err != nil {
+		t.Fatalf("OpenAccount: %v", err)
+	}
+	return account
+}
+
+func TestDeposit(t *testing.T) {
+	tests := map[string]struct {
+		opening, amount, currency, want string
+	}{
+		"whole units":       {"100.00 USD", "50.00", "USD", "150.00 USD"},
+		"onto zero balance": {"0.00 USD", "50.00", "USD", "50.00 USD"},
+		"no decimal point":  {"0.00 USD", "50", "USD", "50.00 USD"},
+		"single decimal":    {"0.00 USD", "0.5", "USD", "0.50 USD"},
+		"sub-cent":          {"0.00 USD", "0.000001", "USD", "0.000001 USD"},
+		"leading zeros":     {"0.00 USD", "007.50", "USD", "7.50 USD"},
+		"many decimals":     {"0.00 USD", "1.123456", "USD", "1.123456 USD"},
+		"non-USD currency":  {"1000.00 IDR", "500.00", "IDR", "1500.00 IDR"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			repo := infrastructure.NewInMemoryAccountRepo()
+			s := NewBankingService(repo, seqAccFactory())
+			account := openTestAccount(t, s, tt.opening)
+
+			got, err := s.Deposit(account.ID, tt.amount, tt.currency)
+			if err != nil {
+				t.Fatalf("Deposit(%q, %q): %v", tt.amount, tt.currency, err)
+			}
+			if got.Balance.String() != tt.want {
+				t.Errorf("returned balance = %s, want %s", got.Balance, tt.want)
+			}
+			// assert in-memory store
+			stored, err := repo.Get(account.ID)
+			if err != nil {
+				t.Fatalf("Get: %v", err)
+			}
+			if stored.Balance.String() != tt.want {
+				t.Errorf("stored balance = %s, want %s", stored.Balance, tt.want)
+			}
+		})
+	}
+}
+
+func TestDepositRejects(t *testing.T) {
+	tests := map[string]struct {
+		amount, currency string
+		want             error
+	}{
+		"zero":              {"0.00", "USD", domain.ErrInvalidAmount},
+		"negative":          {"-1.00", "USD", domain.ErrInvalidAmount},
+		"currency mismatch": {"1.00", "EUR", domain.ErrCurrencyMismatch},
+		"unknown currency":  {"1.00", "ABC", domain.ErrInvalidCurrency},
+		"lowercase":         {"1.00", "usd", domain.ErrInvalidCurrency},
+		"not a number":      {"abc", "USD", domain.ErrInvalidMoney},
+		"too many decimals": {"1.2345678", "USD", domain.ErrInvalidMoney},
+		"thousands comma":   {"1,000.00", "USD", domain.ErrInvalidMoney},
+		// A missing currency leaves nothing to split on, so it fails as
+		// malformed money rather than as a bad currency code.
+		"empty currency": {"1.00", "", domain.ErrInvalidMoney},
+		"empty amount":   {"", "USD", domain.ErrInvalidMoney},
+		"overflow":       {"9223372036854.775807", "USD", domain.ErrOverflow},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			repo := infrastructure.NewInMemoryAccountRepo()
+			s := NewBankingService(repo, seqAccFactory())
+			account := openTestAccount(t, s, "100.00 USD")
+
+			if _, err := s.Deposit(account.ID, tt.amount, tt.currency); !errors.Is(err, tt.want) {
+				t.Fatalf("Deposit(%q, %q) error = %v, want %v", tt.amount, tt.currency, err, tt.want)
+			}
+			// A rejected deposit must leave the balance untouched.
+			stored, _ := repo.Get(account.ID)
+			if stored.Balance.String() != "100.00 USD" {
+				t.Errorf("balance = %s, want 100.00 USD", stored.Balance)
+			}
+		})
+	}
+}
+
+func TestDepositUnknownAccount(t *testing.T) {
+	s := newService()
+	if _, err := s.Deposit("nope", "1.00", "USD"); !errors.Is(err, domain.ErrAccountNotFound) {
+		t.Errorf("Deposit error = %v, want ErrAccountNotFound", err)
+	}
+}
+
+// Without the read-modify-write living inside Update, concurrent deposits
+// overwrite each other and the final balance comes out short.
+func TestDepositConcurrent(t *testing.T) {
+	repo := infrastructure.NewInMemoryAccountRepo()
+	s := NewBankingService(repo, seqAccFactory())
+	account := openTestAccount(t, s, "0.00 USD")
+
+	const n = 200
+	var wg sync.WaitGroup
+	for range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := s.Deposit(account.ID, "1.00", "USD"); err != nil {
+				t.Errorf("Deposit: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+
+	stored, _ := repo.Get(account.ID)
+	if stored.Balance.String() != "200.00 USD" {
+		t.Errorf("balance = %s, want 200.00 USD", stored.Balance)
+	}
+}

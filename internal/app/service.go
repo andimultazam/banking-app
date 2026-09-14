@@ -39,3 +39,29 @@ func (s *BankingService) OpenAccount(owner string, opening domain.Money) (domain
 	}
 	return account, nil
 }
+
+// Deposit adds amount to the account's balance and returns the updated account.
+//
+// amount is a decimal string such as "50.00" and currency its ISO 4217 code,
+// the two halves of Money's own text form, so ParseMoney does the validating.
+func (s *BankingService) Deposit(accountID, amount, currency string) (domain.Account, error) {
+	deposit, err := domain.ParseMoney(amount + " " + currency)
+	if err != nil {
+		return domain.Account{}, err
+	}
+
+	// The whole read-modify-write happens inside Update, under the repository's
+	// write lock, so concurrent deposits cannot overwrite each other.
+	var updated domain.Account
+	err = s.accountRepo.Update(accountID, func(account *domain.Account) error {
+		if err := account.Deposit(deposit); err != nil {
+			return err
+		}
+		updated = *account
+		return nil
+	})
+	if err != nil {
+		return domain.Account{}, err
+	}
+	return updated, nil
+}

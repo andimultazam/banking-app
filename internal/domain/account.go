@@ -11,6 +11,7 @@ var (
 	ErrAccountNotFound = errors.New("account not found")
 	ErrAccountExists   = errors.New("account already exists")
 	ErrInvalidAccount  = errors.New("invalid account")
+	ErrInvalidAmount   = errors.New("invalid amount")
 )
 
 // Account is a single balance held by an owner.
@@ -32,6 +33,23 @@ func (a Account) Validate() error {
 	if _, err := ParseCurrency(string(a.Balance.Currency())); err != nil {
 		return fmt.Errorf("%w: account %s: %w", ErrInvalidAccount, a.ID, err)
 	}
+	return nil
+}
+
+// Deposit adds amount to the balance. The amount must be positive and in the
+// account's own currency; Money.Add rejects a mismatch or an overflow.
+//
+// Call this on the pointer a repository hands you while it holds its write
+// lock. Mutating a copy read earlier loses concurrent deposits.
+func (a *Account) Deposit(amount Money) error {
+	if amount.Amount() <= 0 {
+		return fmt.Errorf("%w: deposit must be positive, got %s", ErrInvalidAmount, amount)
+	}
+	sum, err := a.Balance.Add(amount)
+	if err != nil {
+		return err
+	}
+	a.Balance = sum
 	return nil
 }
 

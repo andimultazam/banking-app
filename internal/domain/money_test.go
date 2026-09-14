@@ -69,6 +69,7 @@ func TestParseMoneyErrors(t *testing.T) {
 		{"12. USD", ErrInvalidMoney},
 		{"12.3456789 USD", ErrInvalidMoney}, // more than six decimals
 		{"1_000.00 USD", ErrInvalidMoney},
+		{"1.0_0 USD", ErrInvalidMoney},
 		{"1,000.00 USD", ErrInvalidMoney},
 		{"12.34.56 USD", ErrInvalidMoney},
 		{"--12.34 USD", ErrInvalidMoney},
