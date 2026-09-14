@@ -12,13 +12,16 @@ var (
 	ErrAccountExists   = errors.New("account already exists")
 	ErrInvalidAccount  = errors.New("invalid account")
 	ErrInvalidAmount   = errors.New("invalid amount")
+	ErrInvalidEntry    = errors.New("invalid entry")
 )
 
-// Account is a single balance held by an owner.
+// Account identifies a ledger and the currency it is denominated in. It holds
+// no balance: the balance is the sum of the account's entries, so there is no
+// stored number that can drift out of step with the history.
 type Account struct {
-	ID      string
-	Owner   string
-	Balance Money
+	ID       string
+	Owner    string
+	Currency Currency
 }
 
 // Validate reports whether the account is well-formed enough to store.
@@ -29,28 +32,32 @@ func (a Account) Validate() error {
 	if a.Owner == "" {
 		return fmt.Errorf("%w: empty owner", ErrInvalidAccount)
 	}
-	// The zero Money carries no currency and would combine with nothing.
-	if _, err := ParseCurrency(string(a.Balance.Currency())); err != nil {
+	if _, err := ParseCurrency(string(a.Currency)); err != nil {
 		return fmt.Errorf("%w: account %s: %w", ErrInvalidAccount, a.ID, err)
 	}
 	return nil
 }
 
-// Deposit adds amount to the balance. The amount must be positive and in the
-// account's own currency; Money.Add rejects a mismatch or an overflow.
+// Balance folds the entries onto a zero balance in the account's currency.
+// Money.Add does the work of rejecting a foreign currency or an overflow.
 //
-// Call this on the pointer a repository hands you while it holds its write
-// lock. Mutating a copy read earlier loses concurrent deposits.
-func (a *Account) Deposit(amount Money) error {
-	if amount.Amount() <= 0 {
-		return fmt.Errorf("%w: deposit must be positive, got %s", ErrInvalidAmount, amount)
-	}
-	sum, err := a.Balance.Add(amount)
+// ponytail: O(n) over the whole history every time. Fine while histories are
+// short; cache a running balance or snapshot periodically when they are not.
+func (a Account) Balance(entries []Entry) (Money, error) {
+	balance, err := New(0, a.Currency)
 	if err != nil {
-		return err
+		return Money{}, err
 	}
-	a.Balance = sum
-	return nil
+	for _, entry := range entries {
+		if entry.AccountID != a.ID {
+			return Money{}, fmt.Errorf("%w: entry %s belongs to account %s, not %s",
+				ErrInvalidEntry, entry.ID, entry.AccountID, a.ID)
+		}
+		if balance, err = balance.Add(entry.Amount); err != nil {
+			return Money{}, err
+		}
+	}
+	return balance, nil
 }
 
 // AccountFactory builds new accounts, owning ID generation so callers never
@@ -60,21 +67,29 @@ type AccountFactory struct {
 	NewID func() string
 }
 
-// New builds a valid account with a freshly generated ID. The opening
-// balance may not be negative: an account is not born overdrawn.
-func (f AccountFactory) New(owner string, opening Money) (Account, error) {
+// New builds a valid account together with the opening entry that puts the
+// starting money in it. The two are returned as a pair because an account and
+// the first line of its ledger have to be recorded together or not at all.
+//
+// The opening balance may be zero, since an account can be opened empty, but
+// not negative: an account is not born overdrawn
+func (f AccountFactory) New(owner string, opening Money) (Account, Entry, error) {
 	newID := f.NewID
 	if newID == nil {
 		newID = randomID
 	}
-	a := Account{ID: newID(), Owner: owner, Balance: opening}
-	if err := a.Validate(); err != nil {
-		return Account{}, err
+	account := Account{ID: newID(), Owner: owner, Currency: opening.Currency()}
+	if err := account.Validate(); err != nil {
+		return Account{}, Entry{}, err
 	}
-	if a.Balance.Amount() < 0 {
-		return Account{}, fmt.Errorf("%w: negative opening balance %s", ErrInvalidAccount, opening)
+	if opening.Amount() < 0 {
+		return Account{}, Entry{}, fmt.Errorf("%w: negative opening balance %s", ErrInvalidAccount, opening)
 	}
-	return a, nil
+	entry, err := NewEntry(account.ID, opening)
+	if err != nil {
+		return Account{}, Entry{}, err
+	}
+	return account, entry, nil
 }
 
 // randomID returns a UUIDv7: a 48-bit millisecond timestamp followed by random

@@ -14,8 +14,10 @@ import (
 )
 
 // The real repo must satisfy the interface the service declares.
-var _ AccountRepository = (*infrastructure.InMemoryAccountRepo)(nil)
-var _ AccountFactory = domain.AccountFactory{}
+var (
+	_ AccountRepository = (*infrastructure.InMemoryAccountRepo)(nil)
+	_ AccountFactory    = domain.AccountFactory{}
+)
 
 func money(t *testing.T, s string) domain.Money {
 	t.Helper()
@@ -39,16 +41,34 @@ func newService() *BankingService {
 	return NewBankingService(infrastructure.NewInMemoryAccountRepo(), seqAccFactory())
 }
 
+func openTestAccount(t *testing.T, s *BankingService, balance string) domain.Account {
+	t.Helper()
+	account, err := s.OpenAccount("alice", money(t, balance))
+	if err != nil {
+		t.Fatalf("OpenAccount: %v", err)
+	}
+	return account
+}
+
+func balanceOf(t *testing.T, s *BankingService, id string) string {
+	t.Helper()
+	balance, err := s.Balance(id)
+	if err != nil {
+		t.Fatalf("Balance: %v", err)
+	}
+	return balance.String()
+}
+
 func TestOpenAccount(t *testing.T) {
 	repo := infrastructure.NewInMemoryAccountRepo()
 	s := NewBankingService(repo, seqAccFactory())
 
 	got, err := s.OpenAccount("alice", money(t, "100.00 USD"))
 	if err != nil {
-		t.Fatalf("CreateAccount: %v", err)
+		t.Fatalf("OpenAccount: %v", err)
 	}
-	if got.ID != "acc-1" || got.Owner != "alice" || got.Balance.String() != "100.00 USD" {
-		t.Errorf("CreateAccount = %+v", got)
+	if got.ID != "acc-1" || got.Owner != "alice" || got.Currency != "USD" {
+		t.Errorf("OpenAccount = %+v", got)
 	}
 
 	// It must actually be persisted, not just returned.
@@ -59,14 +79,36 @@ func TestOpenAccount(t *testing.T) {
 	if stored != got {
 		t.Errorf("stored = %+v, want %+v", stored, got)
 	}
+	if balance := balanceOf(t, s, got.ID); balance != "100.00 USD" {
+		t.Errorf("balance = %s, want 100.00 USD", balance)
+	}
+}
+
+func TestOpenAccountRecordsOpeningEntry(t *testing.T) {
+	s := newService()
+	account := openTestAccount(t, s, "100.00 USD")
+
+	history, err := s.History(account.ID)
+	if err != nil {
+		t.Fatalf("History: %v", err)
+	}
+	if len(history) != 1 {
+		t.Fatalf("got %d entries, want 1", len(history))
+	}
+	if history[0].Amount.String() != "100.00 USD" {
+		t.Errorf("opening entry = %s, want 100.00 USD", history[0].Amount)
+	}
+	if history[0].AccountID != account.ID {
+		t.Errorf("opening entry account = %s, want %s", history[0].AccountID, account.ID)
+	}
+	if history[0].CreatedAt.IsZero() {
+		t.Error("opening entry has no timestamp")
+	}
 }
 
 func TestOpenAccountAssignsDistinctIDs(t *testing.T) {
 	s := newService()
-	a, err := s.OpenAccount("alice", money(t, "1.00 USD"))
-	if err != nil {
-		t.Fatalf("OpenAccount: %v", err)
-	}
+	a := openTestAccount(t, s, "1.00 USD")
 	b, err := s.OpenAccount("bob", money(t, "2.00 USD"))
 	if err != nil {
 		t.Fatalf("OpenAccount: %v", err)
@@ -78,8 +120,14 @@ func TestOpenAccountAssignsDistinctIDs(t *testing.T) {
 
 func TestOpenAccountZeroOpeningBalance(t *testing.T) {
 	s := newService()
-	if _, err := s.OpenAccount("alice", money(t, "0.00 USD")); err != nil {
-		t.Errorf("zero opening balance rejected: %v", err)
+	account := openTestAccount(t, s, "0.00 USD")
+
+	if balance := balanceOf(t, s, account.ID); balance != "0.00 USD" {
+		t.Errorf("balance = %s, want 0.00 USD", balance)
+	}
+	// Opening at zero still writes a line: the history explains the balance.
+	if history, _ := s.History(account.ID); len(history) != 1 {
+		t.Errorf("got %d entries, want 1", len(history))
 	}
 }
 
@@ -114,7 +162,7 @@ type stubRepo struct {
 	err error
 }
 
-func (r stubRepo) Create(domain.Account) error { return r.err }
+func (r stubRepo) Create(domain.Account, domain.Entry) error { return r.err }
 
 func TestOpenAccountPropagatesRepoError(t *testing.T) {
 	boom := errors.New("boom")
@@ -127,89 +175,6 @@ func TestOpenAccountPropagatesRepoError(t *testing.T) {
 	if got != (domain.Account{}) {
 		t.Errorf("account = %+v, want zero value on error", got)
 	}
-}
-
-func TestDefaultFactoryGeneratesSortableUUIDv7(t *testing.T) {
-	s := NewBankingService(infrastructure.NewInMemoryAccountRepo(), domain.AccountFactory{})
-
-	// Tight loop on purpose: many of these land in the same millisecond, which
-	// is where a v7 implementation without a monotonic counter stops sorting.
-	const n = 1000
-	ids := make([]string, 0, n)
-	seen := map[string]bool{}
-	for range n {
-		acc, err := s.OpenAccount("alice", money(t, "1.00 USD"))
-		if err != nil {
-			t.Fatalf("OpenAccount: %v", err)
-		}
-		u, err := uuid.Parse(acc.ID)
-		if err != nil {
-			t.Fatalf("id %q is not a uuid: %v", acc.ID, err)
-		}
-		if got := u.Version(); got != 7 {
-			t.Fatalf("id %q is uuid version %v, want 7", acc.ID, got)
-		}
-		if seen[acc.ID] {
-			t.Fatalf("duplicate id %q", acc.ID)
-		}
-		seen[acc.ID] = true
-		ids = append(ids, acc.ID)
-	}
-
-	if !slices.IsSorted(ids) {
-		for i := 1; i < len(ids); i++ {
-			if ids[i-1] > ids[i] {
-				t.Fatalf("ids not in creation order: %s came before %s", ids[i-1], ids[i])
-			}
-		}
-	}
-}
-
-// Concurrent opens must not collide or race: uuid.NewV7 keeps its monotonic
-// counter under a package-level mutex, so this also guards the -race build.
-func TestOpenAccountConcurrent(t *testing.T) {
-	repo := infrastructure.NewInMemoryAccountRepo()
-	s := NewBankingService(repo, domain.AccountFactory{})
-
-	const n = 200
-	var wg sync.WaitGroup
-	ids := make([]string, n)
-	for i := range n {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			acc, err := s.OpenAccount("alice", money(t, "1.00 USD"))
-			if err != nil {
-				t.Errorf("OpenAccount: %v", err)
-				return
-			}
-			ids[i] = acc.ID
-		}()
-	}
-	wg.Wait()
-
-	seen := map[string]bool{}
-	for _, id := range ids {
-		if id == "" {
-			t.Fatal("an account was never created")
-		}
-		if seen[id] {
-			t.Fatalf("duplicate id %q across concurrent creates", id)
-		}
-		seen[id] = true
-		if _, err := repo.Get(id); err != nil {
-			t.Errorf("Get(%s): %v", id, err)
-		}
-	}
-}
-
-func openTestAccount(t *testing.T, s *BankingService, balance string) domain.Account {
-	t.Helper()
-	account, err := s.OpenAccount("alice", money(t, balance))
-	if err != nil {
-		t.Fatalf("OpenAccount: %v", err)
-	}
-	return account
 }
 
 func TestDeposit(t *testing.T) {
@@ -227,24 +192,26 @@ func TestDeposit(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			repo := infrastructure.NewInMemoryAccountRepo()
-			s := NewBankingService(repo, seqAccFactory())
+			s := newService()
 			account := openTestAccount(t, s, tt.opening)
 
 			got, err := s.Deposit(account.ID, tt.amount, tt.currency)
 			if err != nil {
 				t.Fatalf("Deposit(%q, %q): %v", tt.amount, tt.currency, err)
 			}
-			if got.Balance.String() != tt.want {
-				t.Errorf("returned balance = %s, want %s", got.Balance, tt.want)
+			if got.AccountID != account.ID {
+				t.Errorf("entry account = %s, want %s", got.AccountID, account.ID)
 			}
-			// assert in-memory store
-			stored, err := repo.Get(account.ID)
-			if err != nil {
-				t.Fatalf("Get: %v", err)
+			if balance := balanceOf(t, s, account.ID); balance != tt.want {
+				t.Errorf("balance = %s, want %s", balance, tt.want)
 			}
-			if stored.Balance.String() != tt.want {
-				t.Errorf("stored balance = %s, want %s", stored.Balance, tt.want)
+			// The deposit must be on the record, not just reflected in a total.
+			history, _ := s.History(account.ID)
+			if len(history) != 2 {
+				t.Fatalf("got %d entries, want 2", len(history))
+			}
+			if history[1].ID != got.ID {
+				t.Errorf("last entry = %s, want the returned %s", history[1].ID, got.ID)
 			}
 		})
 	}
@@ -271,17 +238,18 @@ func TestDepositRejects(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			repo := infrastructure.NewInMemoryAccountRepo()
-			s := NewBankingService(repo, seqAccFactory())
+			s := newService()
 			account := openTestAccount(t, s, "100.00 USD")
 
 			if _, err := s.Deposit(account.ID, tt.amount, tt.currency); !errors.Is(err, tt.want) {
 				t.Fatalf("Deposit(%q, %q) error = %v, want %v", tt.amount, tt.currency, err, tt.want)
 			}
-			// A rejected deposit must leave the balance untouched.
-			stored, _ := repo.Get(account.ID)
-			if stored.Balance.String() != "100.00 USD" {
-				t.Errorf("balance = %s, want 100.00 USD", stored.Balance)
+			// A rejected deposit must leave no trace: no entry, same balance.
+			if balance := balanceOf(t, s, account.ID); balance != "100.00 USD" {
+				t.Errorf("balance = %s, want 100.00 USD", balance)
+			}
+			if history, _ := s.History(account.ID); len(history) != 1 {
+				t.Errorf("got %d entries, want 1", len(history))
 			}
 		})
 	}
@@ -294,11 +262,40 @@ func TestDepositUnknownAccount(t *testing.T) {
 	}
 }
 
-// Without the read-modify-write living inside Update, concurrent deposits
-// overwrite each other and the final balance comes out short.
+func TestHistoryIsAppendOnlyAndOrdered(t *testing.T) {
+	s := newService()
+	account := openTestAccount(t, s, "10.00 USD")
+	for _, amount := range []string{"1.00", "2.00", "3.00"} {
+		if _, err := s.Deposit(account.ID, amount, "USD"); err != nil {
+			t.Fatalf("Deposit: %v", err)
+		}
+	}
+
+	history, _ := s.History(account.ID)
+	want := []string{"10.00 USD", "1.00 USD", "2.00 USD", "3.00 USD"}
+	if len(history) != len(want) {
+		t.Fatalf("got %d entries, want %d", len(history), len(want))
+	}
+	ids := make([]string, len(history))
+	for i, entry := range history {
+		if got := entry.Amount.String(); got != want[i] {
+			t.Errorf("entry %d = %s, want %s", i, got, want[i])
+		}
+		if _, err := uuid.Parse(entry.ID); err != nil {
+			t.Errorf("entry id %q is not a uuid: %v", entry.ID, err)
+		}
+		ids[i] = entry.ID
+	}
+	// UUIDv7 entry ids sort into the order the entries were written.
+	if !slices.IsSorted(ids) {
+		t.Errorf("entry ids not in creation order: %v", ids)
+	}
+}
+
+// Without the balance read and the append sharing one lock, concurrent
+// deposits would see stale balances.
 func TestDepositConcurrent(t *testing.T) {
-	repo := infrastructure.NewInMemoryAccountRepo()
-	s := NewBankingService(repo, seqAccFactory())
+	s := newService()
 	account := openTestAccount(t, s, "0.00 USD")
 
 	const n = 200
@@ -314,8 +311,79 @@ func TestDepositConcurrent(t *testing.T) {
 	}
 	wg.Wait()
 
-	stored, _ := repo.Get(account.ID)
-	if stored.Balance.String() != "200.00 USD" {
-		t.Errorf("balance = %s, want 200.00 USD", stored.Balance)
+	if balance := balanceOf(t, s, account.ID); balance != "200.00 USD" {
+		t.Errorf("balance = %s, want 200.00 USD", balance)
+	}
+	history, _ := s.History(account.ID)
+	if len(history) != n+1 { // n deposits plus the opening entry
+		t.Errorf("got %d entries, want %d", len(history), n+1)
+	}
+}
+
+func TestOpenAccountConcurrent(t *testing.T) {
+	repo := infrastructure.NewInMemoryAccountRepo()
+	s := NewBankingService(repo, domain.AccountFactory{})
+
+	const n = 200
+	var wg sync.WaitGroup
+	ids := make([]string, n)
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			account, err := s.OpenAccount("alice", money(t, "1.00 USD"))
+			if err != nil {
+				t.Errorf("OpenAccount: %v", err)
+				return
+			}
+			ids[i] = account.ID
+		}()
+	}
+	wg.Wait()
+
+	seen := map[string]bool{}
+	for _, id := range ids {
+		if id == "" {
+			t.Fatal("an account was never opened")
+		}
+		if seen[id] {
+			t.Fatalf("duplicate id %q across concurrent opens", id)
+		}
+		seen[id] = true
+		if _, err := repo.Get(id); err != nil {
+			t.Errorf("Get(%s): %v", id, err)
+		}
+	}
+}
+
+func TestDefaultFactoryGeneratesSortableUUIDv7(t *testing.T) {
+	s := NewBankingService(infrastructure.NewInMemoryAccountRepo(), domain.AccountFactory{})
+
+	// Tight loop on purpose: many of these land in the same millisecond, which
+	// is where a v7 implementation without a monotonic counter stops sorting.
+	const n = 1000
+	ids := make([]string, 0, n)
+	seen := map[string]bool{}
+	for range n {
+		account, err := s.OpenAccount("alice", money(t, "1.00 USD"))
+		if err != nil {
+			t.Fatalf("OpenAccount: %v", err)
+		}
+		u, err := uuid.Parse(account.ID)
+		if err != nil {
+			t.Fatalf("id %q is not a uuid: %v", account.ID, err)
+		}
+		if got := u.Version(); got != 7 {
+			t.Fatalf("id %q is uuid version %v, want 7", account.ID, got)
+		}
+		if seen[account.ID] {
+			t.Fatalf("duplicate id %q", account.ID)
+		}
+		seen[account.ID] = true
+		ids = append(ids, account.ID)
+	}
+
+	if !slices.IsSorted(ids) {
+		t.Error("ids not in creation order")
 	}
 }

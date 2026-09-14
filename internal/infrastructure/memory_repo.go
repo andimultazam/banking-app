@@ -2,77 +2,124 @@ package infrastructure
 
 import (
 	"fmt"
+	"slices"
 	"sync"
 
 	"banking-app/internal/domain"
 )
 
-// InMemoryAccountRepo keeps accounts in memory. Safe for concurrent use.
+// InMemoryAccountRepo keeps accounts and their ledgers in memory. Safe for
+// concurrent use.
 //
-// ponytail: one RWMutex over the whole map. Fine at this size; move to
-// per-account locks or a real store if contention ever shows up in a profile.
+// ponytail: one RWMutex over everything. Fine at this size; move to per-account
+// locks or a real store if contention ever shows up in a profile.
 type InMemoryAccountRepo struct {
 	mu       sync.RWMutex
 	accounts map[string]*domain.Account
+	ledgers  map[string][]domain.Entry
 }
 
 func NewInMemoryAccountRepo() *InMemoryAccountRepo {
-	return &InMemoryAccountRepo{accounts: make(map[string]*domain.Account)}
+	return &InMemoryAccountRepo{
+		accounts: make(map[string]*domain.Account),
+		ledgers:  make(map[string][]domain.Entry),
+	}
 }
 
-// Create stores a new account. It fails if the ID is already taken.
-func (r *InMemoryAccountRepo) Create(acc domain.Account) error {
-	if err := acc.Validate(); err != nil {
+// Create records a new account and the opening entry of its ledger together.
+// Either both land or neither does: an account whose history does not explain
+// its balance is worse than no account.
+func (r *InMemoryAccountRepo) Create(account domain.Account, opening domain.Entry) error {
+	if err := account.Validate(); err != nil {
 		return err
 	}
+	if err := opening.Validate(); err != nil {
+		return err
+	}
+	if opening.AccountID != account.ID {
+		return fmt.Errorf("%w: opening entry belongs to account %s, not %s",
+			domain.ErrInvalidEntry, opening.AccountID, account.ID)
+	}
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if _, ok := r.accounts[acc.ID]; ok {
-		return fmt.Errorf("%w: %s", domain.ErrAccountExists, acc.ID)
+	if _, ok := r.accounts[account.ID]; ok {
+		return fmt.Errorf("%w: %s", domain.ErrAccountExists, account.ID)
 	}
-	// acc is already this function's own copy of the caller's account.
-	r.accounts[acc.ID] = &acc
+	// account is already this function's own copy of the caller's account.
+	r.accounts[account.ID] = &account
+	r.ledgers[account.ID] = []domain.Entry{opening}
 	return nil
 }
 
 // Get returns a copy of the stored account by value, never the stored pointer:
-// a caller holding *domain.Account could read and write it outside the lock,
-// racing with Update.
+// a caller holding *domain.Account could read and write it outside the lock.
 func (r *InMemoryAccountRepo) Get(id string) (domain.Account, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	acc, ok := r.accounts[id]
+	account, ok := r.accounts[id]
 	if !ok {
 		return domain.Account{}, fmt.Errorf("%w: %s", domain.ErrAccountNotFound, id)
 	}
-	return *acc, nil
+	return *account, nil
 }
 
-// Update applies mutate to the stored account while holding the write lock, so
-// the read-modify-write is atomic. Taking a plain updated Account instead would
-// let two concurrent balance changes overwrite each other.
-//
-// The account is only written back if mutate returns nil. mutate must not call
-// back into the repo: the lock is not reentrant.
-func (r *InMemoryAccountRepo) Update(id string, mutate func(*domain.Account) error) error {
+// Balance sums the account's ledger.
+func (r *InMemoryAccountRepo) Balance(accountID string) (domain.Money, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.getBalance(accountID)
+}
+
+// Entries returns the account's history, oldest first.
+func (r *InMemoryAccountRepo) Entries(accountID string) ([]domain.Entry, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if _, ok := r.accounts[accountID]; !ok {
+		return nil, fmt.Errorf("%w: %s", domain.ErrAccountNotFound, accountID)
+	}
+	// Clone so a caller appending to the result cannot reach the stored slice.
+	return slices.Clone(r.ledgers[accountID]), nil
+}
+
+// Append records one entry. build is handed the balance as it stands and
+// returns the entry to record, so a rule that depends on the current balance
+// (a withdrawal not overdrawing it) is decided under the same write lock that
+// commits the entry. Nothing is recorded if build returns an error
+func (r *InMemoryAccountRepo) Append(accountID string, build func(balance domain.Money) (domain.Entry, error)) (domain.Entry, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	stored, ok := r.accounts[id]
+
+	balance, err := r.getBalance(accountID)
+	if err != nil {
+		return domain.Entry{}, err
+	}
+	entry, err := build(balance)
+	if err != nil {
+		return domain.Entry{}, err
+	}
+	if err := entry.Validate(); err != nil {
+		return domain.Entry{}, err
+	}
+	if entry.AccountID != accountID {
+		return domain.Entry{}, fmt.Errorf("%w: entry %s belongs to account %s, not %s",
+			domain.ErrInvalidEntry, entry.ID, entry.AccountID, accountID)
+	}
+	// Reject an entry the balance cannot absorb (foreign currency, overflow)
+	// before it reaches the ledger, where it would poison every later read.
+	if _, err := balance.Add(entry.Amount); err != nil {
+		return domain.Entry{}, err
+	}
+
+	r.ledgers[accountID] = append(r.ledgers[accountID], entry)
+	return entry, nil
+}
+
+// getBalance folds the ledger. Callers must already hold the lock.
+func (r *InMemoryAccountRepo) getBalance(accountID string) (domain.Money, error) {
+	account, ok := r.accounts[accountID]
 	if !ok {
-		return fmt.Errorf("%w: %s", domain.ErrAccountNotFound, id)
+		return domain.Money{}, fmt.Errorf("%w: %s", domain.ErrAccountNotFound, accountID)
 	}
-	// mutate works on a copy so a failed or rejected change leaves the stored
-	// account untouched; it is committed only once every check has passed.
-	acc := *stored
-	if err := mutate(&acc); err != nil {
-		return err
-	}
-	if acc.ID != id {
-		return fmt.Errorf("%w: cannot change id %s to %s", domain.ErrInvalidAccount, id, acc.ID)
-	}
-	if err := acc.Validate(); err != nil {
-		return err
-	}
-	*stored = acc
-	return nil
+	return account.Balance(r.ledgers[accountID])
 }
