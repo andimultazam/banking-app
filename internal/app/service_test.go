@@ -39,11 +39,11 @@ func newService() *BankingService {
 	return NewBankingService(infrastructure.NewInMemoryAccountRepo(), seqAccFactory())
 }
 
-func TestCreateAccount(t *testing.T) {
+func TestOpenAccount(t *testing.T) {
 	repo := infrastructure.NewInMemoryAccountRepo()
 	s := NewBankingService(repo, seqAccFactory())
 
-	got, err := s.CreateAccount("alice", money(t, "100.00 USD"))
+	got, err := s.OpenAccount("alice", money(t, "100.00 USD"))
 	if err != nil {
 		t.Fatalf("CreateAccount: %v", err)
 	}
@@ -61,29 +61,29 @@ func TestCreateAccount(t *testing.T) {
 	}
 }
 
-func TestCreateAccountAssignsDistinctIDs(t *testing.T) {
+func TestOpenAccountAssignsDistinctIDs(t *testing.T) {
 	s := newService()
-	a, err := s.CreateAccount("alice", money(t, "1.00 USD"))
+	a, err := s.OpenAccount("alice", money(t, "1.00 USD"))
 	if err != nil {
-		t.Fatalf("CreateAccount: %v", err)
+		t.Fatalf("OpenAccount: %v", err)
 	}
-	b, err := s.CreateAccount("bob", money(t, "2.00 USD"))
+	b, err := s.OpenAccount("bob", money(t, "2.00 USD"))
 	if err != nil {
-		t.Fatalf("CreateAccount: %v", err)
+		t.Fatalf("OpenAccount: %v", err)
 	}
 	if a.ID == b.ID {
 		t.Errorf("both accounts got id %q", a.ID)
 	}
 }
 
-func TestCreateAccountZeroOpeningBalance(t *testing.T) {
+func TestOpenAccountZeroOpeningBalance(t *testing.T) {
 	s := newService()
-	if _, err := s.CreateAccount("alice", money(t, "0.00 USD")); err != nil {
+	if _, err := s.OpenAccount("alice", money(t, "0.00 USD")); err != nil {
 		t.Errorf("zero opening balance rejected: %v", err)
 	}
 }
 
-func TestCreateAccountRejects(t *testing.T) {
+func TestOpenAccountRejects(t *testing.T) {
 	tests := map[string]struct {
 		owner   string
 		opening domain.Money
@@ -97,7 +97,7 @@ func TestCreateAccountRejects(t *testing.T) {
 			repo := infrastructure.NewInMemoryAccountRepo()
 			s := NewBankingService(repo, seqAccFactory())
 
-			if _, err := s.CreateAccount(tt.owner, tt.opening); !errors.Is(err, domain.ErrInvalidAccount) {
+			if _, err := s.OpenAccount(tt.owner, tt.opening); !errors.Is(err, domain.ErrInvalidAccount) {
 				t.Errorf("error = %v, want ErrInvalidAccount", err)
 			}
 			// A rejected account must not reach the repo.
@@ -116,11 +116,11 @@ type stubRepo struct {
 
 func (r stubRepo) Create(domain.Account) error { return r.err }
 
-func TestCreateAccountPropagatesRepoError(t *testing.T) {
+func TestOpenAccountPropagatesRepoError(t *testing.T) {
 	boom := errors.New("boom")
 	s := NewBankingService(stubRepo{err: boom}, seqAccFactory())
 
-	got, err := s.CreateAccount("alice", money(t, "1.00 USD"))
+	got, err := s.OpenAccount("alice", money(t, "1.00 USD"))
 	if !errors.Is(err, boom) {
 		t.Errorf("error = %v, want boom", err)
 	}
@@ -138,9 +138,9 @@ func TestDefaultFactoryGeneratesSortableUUIDv7(t *testing.T) {
 	ids := make([]string, 0, n)
 	seen := map[string]bool{}
 	for range n {
-		acc, err := s.CreateAccount("alice", money(t, "1.00 USD"))
+		acc, err := s.OpenAccount("alice", money(t, "1.00 USD"))
 		if err != nil {
-			t.Fatalf("CreateAccount: %v", err)
+			t.Fatalf("OpenAccount: %v", err)
 		}
 		u, err := uuid.Parse(acc.ID)
 		if err != nil {
@@ -167,7 +167,7 @@ func TestDefaultFactoryGeneratesSortableUUIDv7(t *testing.T) {
 
 // Concurrent opens must not collide or race: uuid.NewV7 keeps its monotonic
 // counter under a package-level mutex, so this also guards the -race build.
-func TestCreateAccountConcurrent(t *testing.T) {
+func TestOpenAccountConcurrent(t *testing.T) {
 	repo := infrastructure.NewInMemoryAccountRepo()
 	s := NewBankingService(repo, domain.AccountFactory{})
 
@@ -178,9 +178,9 @@ func TestCreateAccountConcurrent(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			acc, err := s.CreateAccount("alice", money(t, "1.00 USD"))
+			acc, err := s.OpenAccount("alice", money(t, "1.00 USD"))
 			if err != nil {
-				t.Errorf("CreateAccount: %v", err)
+				t.Errorf("OpenAccount: %v", err)
 				return
 			}
 			ids[i] = acc.ID

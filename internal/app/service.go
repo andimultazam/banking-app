@@ -27,9 +27,9 @@ func NewBankingService(accountRepo AccountRepository, accountFactory AccountFact
 	return &BankingService{accountRepo: accountRepo, accountFactory: accountFactory}
 }
 
-// CreateAccount opens a new account for owner with the given starting balance
+// OpenAccount opens a new account for owner with the given starting balance
 // and returns it. The ID is assigned by the factory.
-func (s *BankingService) CreateAccount(owner string, opening domain.Money) (domain.Account, error) {
+func (s *BankingService) OpenAccount(owner string, opening domain.Money) (domain.Account, error) {
 	account, err := s.accountFactory.New(owner, opening)
 	if err != nil {
 		return domain.Account{}, err
