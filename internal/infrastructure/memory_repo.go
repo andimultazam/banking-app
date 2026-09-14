@@ -68,7 +68,7 @@ func (r *InMemoryAccountRepo) Get(id string) (domain.Account, error) {
 func (r *InMemoryAccountRepo) Balance(accountID string) (domain.Money, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return r.getBalance(accountID)
+	return r.balanceLock(accountID)
 }
 
 // Entries returns the account's history, oldest first.
@@ -90,7 +90,7 @@ func (r *InMemoryAccountRepo) Append(accountID string, build func(balance domain
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	balance, err := r.getBalance(accountID)
+	balance, err := r.balanceLock(accountID)
 	if err != nil {
 		return domain.Entry{}, err
 	}
@@ -115,8 +115,8 @@ func (r *InMemoryAccountRepo) Append(accountID string, build func(balance domain
 	return entry, nil
 }
 
-// getBalance folds the ledger. Callers must already hold the lock.
-func (r *InMemoryAccountRepo) getBalance(accountID string) (domain.Money, error) {
+// balanceLock folds the ledger. Callers must already hold the lock.
+func (r *InMemoryAccountRepo) balanceLock(accountID string) (domain.Money, error) {
 	account, ok := r.accounts[accountID]
 	if !ok {
 		return domain.Money{}, fmt.Errorf("%w: %s", domain.ErrAccountNotFound, accountID)

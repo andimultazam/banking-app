@@ -387,3 +387,101 @@ func TestDefaultFactoryGeneratesSortableUUIDv7(t *testing.T) {
 		t.Error("ids not in creation order")
 	}
 }
+
+func TestBalance(t *testing.T) {
+	s := newService()
+	account := openTestAccount(t, s, "10.00 USD")
+
+	// The balance must track every entry as it lands, not just the last one.
+	want := []string{"10.00 USD", "11.00 USD", "13.50 USD", "13.500001 USD"}
+	if got := balanceOf(t, s, account.ID); got != want[0] {
+		t.Errorf("opening balance = %s, want %s", got, want[0])
+	}
+	for i, amount := range []string{"1.00", "2.50", "0.000001"} {
+		if _, err := s.Deposit(account.ID, amount, "USD"); err != nil {
+			t.Fatalf("Deposit(%q): %v", amount, err)
+		}
+		if got := balanceOf(t, s, account.ID); got != want[i+1] {
+			t.Errorf("after depositing %s: balance = %s, want %s", amount, got, want[i+1])
+		}
+	}
+}
+
+func TestBalanceIsRepeatable(t *testing.T) {
+	s := newService()
+	account := openTestAccount(t, s, "10.00 USD")
+
+	first := balanceOf(t, s, account.ID)
+	for range 3 {
+		if got := balanceOf(t, s, account.ID); got != first {
+			t.Errorf("balance = %s, want %s on every read", got, first)
+		}
+	}
+}
+
+func TestBalanceUnknownAccount(t *testing.T) {
+	s := newService()
+	if _, err := s.Balance("nope"); !errors.Is(err, domain.ErrAccountNotFound) {
+		t.Errorf("Balance error = %v, want ErrAccountNotFound", err)
+	}
+}
+
+func TestBalanceMatchesHistory(t *testing.T) {
+	s := newService()
+	account := openTestAccount(t, s, "10.00 USD")
+	for _, amount := range []string{"1.00", "2.50", "0.25"} {
+		if _, err := s.Deposit(account.ID, amount, "USD"); err != nil {
+			t.Fatalf("Deposit: %v", err)
+		}
+	}
+
+	// The reported balance must be exactly what the ledger adds up to: if these
+	// two ever disagree, the history has stopped explaining the balance.
+	history, err := s.History(account.ID)
+	if err != nil {
+		t.Fatalf("History: %v", err)
+	}
+	sum, err := domain.Account{ID: account.ID, Owner: account.Owner, Currency: account.Currency}.Balance(history)
+	if err != nil {
+		t.Fatalf("folding history: %v", err)
+	}
+	if got := balanceOf(t, s, account.ID); got != sum.String() {
+		t.Errorf("Balance = %s, but the ledger sums to %s", got, sum)
+	}
+}
+
+// Concurrent readers and writers must not race, and a reader must never catch
+// a balance that includes only part of an entry.
+func TestBalanceConcurrentWithDeposits(t *testing.T) {
+	s := newService()
+	account := openTestAccount(t, s, "0.00 USD")
+
+	const n = 100
+	var wg sync.WaitGroup
+	for range n {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			if _, err := s.Deposit(account.ID, "1.00", "USD"); err != nil {
+				t.Errorf("Deposit: %v", err)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			balance, err := s.Balance(account.ID)
+			if err != nil {
+				t.Errorf("Balance: %v", err)
+				return
+			}
+			// Whatever it catches must be a whole number of deposits.
+			if balance.Amount()%1_000_000 != 0 {
+				t.Errorf("balance %s is not a whole number of deposits", balance)
+			}
+		}()
+	}
+	wg.Wait()
+
+	if got := balanceOf(t, s, account.ID); got != "100.00 USD" {
+		t.Errorf("final balance = %s, want 100.00 USD", got)
+	}
+}
