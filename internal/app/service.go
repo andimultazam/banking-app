@@ -10,9 +10,11 @@ import (
 type AccountRepository interface {
 	Create(account domain.Account, opening domain.Entry) error
 	Get(id string) (domain.Account, error)
-	Balance(accountID string) (domain.Money, error)
-	Entries(accountID string) ([]domain.Entry, error)
-	Append(accountID string, build func(balance domain.Money) (domain.Entry, error)) (domain.Entry, error)
+	Balance(id string) (domain.Money, error)
+	Entries(id string) ([]domain.Entry, error)
+	Append(id string, build func(balance domain.Money) (domain.Entry, error)) (domain.Entry, error)
+	Transfer(fromID, toID string, build func(from, to domain.AccountState) (domain.Transfer, []domain.Entry, error)) (domain.Transfer, error)
+	GetTransfer(id string) (domain.Transfer, error)
 }
 
 // AccountFactory builds new accounts, including their IDs, together with the
@@ -82,4 +84,23 @@ func (s *BankingService) Withdraw(id, amount, currency string) (domain.Entry, er
 	return s.accountRepo.Append(id, func(balance domain.Money) (domain.Entry, error) {
 		return domain.Withdraw(id, debit, balance)
 	})
+}
+
+// Transfer moves money between two accounts of this bank, recording a debit on
+// one ledger and a matching credit on the other. Both land or neither does.
+//
+// Both accounts must hold the same currency
+func (s *BankingService) Transfer(fromID, toID, amount, currency string) (domain.Transfer, error) {
+	moving, err := domain.ParseMoney(amount + " " + currency)
+	if err != nil {
+		return domain.Transfer{}, err
+	}
+	return s.accountRepo.Transfer(fromID, toID, func(from, to domain.AccountState) (domain.Transfer, []domain.Entry, error) {
+		return domain.NewTransfer(from.Account, to.Account, moving, from.Balance)
+	})
+}
+
+// GetTransfer returns a recorded transfer.
+func (s *BankingService) GetTransfer(id string) (domain.Transfer, error) {
+	return s.accountRepo.GetTransfer(id)
 }

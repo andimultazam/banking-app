@@ -677,3 +677,253 @@ func TestWithdrawConcurrentWithDeposits(t *testing.T) {
 		t.Errorf("account overdrawn: %s", balance)
 	}
 }
+
+func openTwo(t *testing.T, s *BankingService, a, b string) (domain.Account, domain.Account) {
+	t.Helper()
+	from := openTestAccount(t, s, a)
+	to, err := s.OpenAccount("bob", money(t, b))
+	if err != nil {
+		t.Fatalf("OpenAccount: %v", err)
+	}
+	return from, to
+}
+
+func TestTransfer(t *testing.T) {
+	s := newService()
+	from, to := openTwo(t, s, "100.00 USD", "10.00 USD")
+
+	transfer, err := s.Transfer(from.ID, to.ID, "30.00", "USD")
+	if err != nil {
+		t.Fatalf("Transfer: %v", err)
+	}
+	if transfer.Status != domain.TransferSettled {
+		t.Errorf("status = %s, want %s", transfer.Status, domain.TransferSettled)
+	}
+	if got := balanceOf(t, s, from.ID); got != "70.00 USD" {
+		t.Errorf("sender balance = %s, want 70.00 USD", got)
+	}
+	if got := balanceOf(t, s, to.ID); got != "40.00 USD" {
+		t.Errorf("recipient balance = %s, want 40.00 USD", got)
+	}
+
+	// Both ledgers must carry a leg, stamped with the same transfer.
+	fromHistory, _ := s.History(from.ID)
+	toHistory, _ := s.History(to.ID)
+	debit, credit := fromHistory[len(fromHistory)-1], toHistory[len(toHistory)-1]
+	if debit.Amount.String() != "-30.00 USD" {
+		t.Errorf("debit = %s, want -30.00 USD", debit.Amount)
+	}
+	if credit.Amount.String() != "30.00 USD" {
+		t.Errorf("credit = %s, want 30.00 USD", credit.Amount)
+	}
+	if debit.TransferID != transfer.ID || credit.TransferID != transfer.ID {
+		t.Errorf("legs stamped %s and %s, want both %s", debit.TransferID, credit.TransferID, transfer.ID)
+	}
+	if err := domain.LegsSumToZero([]domain.Entry{debit, credit}); err != nil {
+		t.Errorf("legs do not cancel: %v", err)
+	}
+
+	stored, err := s.GetTransfer(transfer.ID)
+	if err != nil {
+		t.Fatalf("GetTransfer: %v", err)
+	}
+	if stored != transfer {
+		t.Errorf("stored transfer = %+v, want %+v", stored, transfer)
+	}
+}
+
+func TestTransferWholeBalance(t *testing.T) {
+	s := newService()
+	from, to := openTwo(t, s, "100.00 USD", "0.00 USD")
+
+	if _, err := s.Transfer(from.ID, to.ID, "100.00", "USD"); err != nil {
+		t.Fatalf("Transfer: %v", err)
+	}
+	if got := balanceOf(t, s, from.ID); got != "0.00 USD" {
+		t.Errorf("sender balance = %s, want 0.00 USD", got)
+	}
+	if got := balanceOf(t, s, to.ID); got != "100.00 USD" {
+		t.Errorf("recipient balance = %s, want 100.00 USD", got)
+	}
+}
+
+func TestTransferRejects(t *testing.T) {
+	tests := map[string]struct {
+		amount, currency string
+		want             error
+	}{
+		"more than the balance": {"100.000001", "USD", domain.ErrInsufficientFunds},
+		"far too much":          {"1000.00", "USD", domain.ErrInsufficientFunds},
+		"zero":                  {"0.00", "USD", domain.ErrInvalidAmount},
+		"negative":              {"-1.00", "USD", domain.ErrInvalidAmount},
+		"foreign currency":      {"1.00", "EUR", domain.ErrCurrencyMismatch},
+		"not a number":          {"abc", "USD", domain.ErrInvalidMoney},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			s := newService()
+			from, to := openTwo(t, s, "100.00 USD", "10.00 USD")
+
+			if _, err := s.Transfer(from.ID, to.ID, tt.amount, tt.currency); !errors.Is(err, tt.want) {
+				t.Fatalf("Transfer error = %v, want %v", err, tt.want)
+			}
+			// A refused transfer must leave both sides exactly as they were.
+			if got := balanceOf(t, s, from.ID); got != "100.00 USD" {
+				t.Errorf("sender balance = %s, want 100.00 USD", got)
+			}
+			if got := balanceOf(t, s, to.ID); got != "10.00 USD" {
+				t.Errorf("recipient balance = %s, want 10.00 USD", got)
+			}
+			for _, id := range []string{from.ID, to.ID} {
+				if history, _ := s.History(id); len(history) != 1 {
+					t.Errorf("account %s has %d entries, want 1", id, len(history))
+				}
+			}
+		})
+	}
+}
+
+func TestTransferToSameAccount(t *testing.T) {
+	s := newService()
+	account := openTestAccount(t, s, "100.00 USD")
+
+	if _, err := s.Transfer(account.ID, account.ID, "10.00", "USD"); !errors.Is(err, domain.ErrInvalidTransfer) {
+		t.Errorf("error = %v, want ErrInvalidTransfer", err)
+	}
+	if got := balanceOf(t, s, account.ID); got != "100.00 USD" {
+		t.Errorf("balance = %s, want 100.00 USD", got)
+	}
+}
+
+func TestTransferBetweenCurrencies(t *testing.T) {
+	s := newService()
+	usd := openTestAccount(t, s, "100.00 USD")
+	idr, err := s.OpenAccount("bob", money(t, "1000.00 IDR"))
+	if err != nil {
+		t.Fatalf("OpenAccount: %v", err)
+	}
+
+	// Cross-currency needs a conversion step, which this does not do.
+	if _, err := s.Transfer(usd.ID, idr.ID, "10.00", "USD"); !errors.Is(err, domain.ErrCurrencyMismatch) {
+		t.Errorf("error = %v, want ErrCurrencyMismatch", err)
+	}
+	if got := balanceOf(t, s, usd.ID); got != "100.00 USD" {
+		t.Errorf("sender balance = %s, want 100.00 USD", got)
+	}
+	if got := balanceOf(t, s, idr.ID); got != "1000.00 IDR" {
+		t.Errorf("recipient balance = %s, want 1000.00 IDR", got)
+	}
+}
+
+func TestTransferUnknownAccount(t *testing.T) {
+	s := newService()
+	account := openTestAccount(t, s, "100.00 USD")
+
+	for name, ids := range map[string][2]string{
+		"unknown sender":    {"nope", account.ID},
+		"unknown recipient": {account.ID, "nope"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := s.Transfer(ids[0], ids[1], "1.00", "USD"); !errors.Is(err, domain.ErrAccountNotFound) {
+				t.Errorf("error = %v, want ErrAccountNotFound", err)
+			}
+			if got := balanceOf(t, s, account.ID); got != "100.00 USD" {
+				t.Errorf("balance = %s, want 100.00 USD", got)
+			}
+		})
+	}
+}
+
+// Transfers running in both directions at once must never create or destroy
+// money, and must never overdraw either side.
+func TestTransferConcurrentConservesMoney(t *testing.T) {
+	s := newService()
+	a, b := openTwo(t, s, "100.00 USD", "100.00 USD")
+
+	const n = 200
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			from, to := a.ID, b.ID
+			if i%2 == 1 { // half the transfers run the other way
+				from, to = b.ID, a.ID
+			}
+			_, err := s.Transfer(from, to, "1.00", "USD")
+			if err != nil && !errors.Is(err, domain.ErrInsufficientFunds) {
+				t.Errorf("Transfer: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+
+	balanceA, err := s.Balance(a.ID)
+	if err != nil {
+		t.Fatalf("Balance: %v", err)
+	}
+	balanceB, err := s.Balance(b.ID)
+	if err != nil {
+		t.Fatalf("Balance: %v", err)
+	}
+	total, err := balanceA.Add(balanceB)
+	if err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	if total.String() != "200.00 USD" {
+		t.Errorf("the two accounts hold %s between them, want 200.00 USD", total)
+	}
+	if balanceA.Amount() < 0 || balanceB.Amount() < 0 {
+		t.Errorf("an account is overdrawn: %s and %s", balanceA, balanceB)
+	}
+}
+
+// Every transfer's legs must cancel out, so the whole ledger nets to zero
+// movement across accounts. This is the reconciliation invariant.
+func TestTransferLegsAlwaysCancel(t *testing.T) {
+	s := newService()
+	a, b := openTwo(t, s, "100.00 USD", "100.00 USD")
+
+	const n = 50
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			from, to := a.ID, b.ID
+			if i%2 == 1 {
+				from, to = b.ID, a.ID
+			}
+			if _, err := s.Transfer(from, to, "1.00", "USD"); err != nil && !errors.Is(err, domain.ErrInsufficientFunds) {
+				t.Errorf("Transfer: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+
+	// Group every entry in both ledgers by transfer and check each group nets
+	// to nothing. A half-recorded transfer shows up here as a stray leg.
+	legs := map[string][]domain.Entry{}
+	for _, id := range []string{a.ID, b.ID} {
+		history, err := s.History(id)
+		if err != nil {
+			t.Fatalf("History: %v", err)
+		}
+		for _, entry := range history {
+			if entry.TransferID != "" {
+				legs[entry.TransferID] = append(legs[entry.TransferID], entry)
+			}
+		}
+	}
+	if len(legs) == 0 {
+		t.Fatal("no transfers were recorded")
+	}
+	for transferID, entries := range legs {
+		if err := domain.LegsSumToZero(entries); err != nil {
+			t.Errorf("transfer %s: %v", transferID, err)
+		}
+		if _, err := s.GetTransfer(transferID); err != nil {
+			t.Errorf("transfer %s has entries but no record: %v", transferID, err)
+		}
+	}
+}

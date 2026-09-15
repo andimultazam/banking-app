@@ -14,6 +14,7 @@ var (
 	ErrInvalidAmount     = errors.New("invalid amount")
 	ErrInvalidEntry      = errors.New("invalid entry")
 	ErrInsufficientFunds = errors.New("insufficient funds")
+	ErrInvalidTransfer   = errors.New("invalid transfer")
 )
 
 // Account identifies a ledger and the currency it is denominated in. It holds

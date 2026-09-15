@@ -14,15 +14,17 @@ import (
 // ponytail: one RWMutex over everything. Fine at this size; move to per-account
 // locks or a real store if contention ever shows up in a profile.
 type InMemoryAccountRepo struct {
-	mu       sync.RWMutex
-	accounts map[string]*domain.Account
-	ledgers  map[string][]domain.Entry
+	mu        sync.RWMutex
+	accounts  map[string]*domain.Account
+	ledgers   map[string][]domain.Entry
+	transfers map[string]domain.Transfer
 }
 
 func NewInMemoryAccountRepo() *InMemoryAccountRepo {
 	return &InMemoryAccountRepo{
-		accounts: make(map[string]*domain.Account),
-		ledgers:  make(map[string][]domain.Entry),
+		accounts:  make(map[string]*domain.Account),
+		ledgers:   make(map[string][]domain.Entry),
+		transfers: make(map[string]domain.Transfer),
 	}
 }
 
@@ -122,4 +124,88 @@ func (r *InMemoryAccountRepo) balanceLock(accountID string) (domain.Money, error
 		return domain.Money{}, fmt.Errorf("%w: %s", domain.ErrAccountNotFound, accountID)
 	}
 	return account.Balance(r.ledgers[accountID])
+}
+
+// Transfer records a transfer and all of its entries in one go: either every
+// leg lands or none does. build is handed both accounts with their balances, so
+// a rule that depends on them (the sender not overdrawing) is decided under the
+// same write lock that commits the entries.
+func (r *InMemoryAccountRepo) Transfer(fromID, toID string, build func(from, to domain.AccountState) (domain.Transfer, []domain.Entry, error)) (domain.Transfer, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	from, err := r.accountState(fromID)
+	if err != nil {
+		return domain.Transfer{}, err
+	}
+	to, err := r.accountState(toID)
+	if err != nil {
+		return domain.Transfer{}, err
+	}
+
+	transfer, entries, err := build(from, to)
+	if err != nil {
+		return domain.Transfer{}, err
+	}
+	if err := transfer.Validate(); err != nil {
+		return domain.Transfer{}, err
+	}
+	if _, taken := r.transfers[transfer.ID]; taken {
+		return domain.Transfer{}, fmt.Errorf("%w: transfer %s already recorded", domain.ErrInvalidTransfer, transfer.ID)
+	}
+	// Money must only move, never appear or vanish.
+	if err := domain.LegsSumToZero(entries); err != nil {
+		return domain.Transfer{}, err
+	}
+
+	// Walk the legs against running balances first, so nothing is written
+	// unless every one of them is acceptable.
+	balances := map[string]domain.Money{fromID: from.Balance, toID: to.Balance}
+	for _, entry := range entries {
+		if err := entry.Validate(); err != nil {
+			return domain.Transfer{}, err
+		}
+		if entry.TransferID != transfer.ID {
+			return domain.Transfer{}, fmt.Errorf("%w: entry %s is stamped with transfer %s, not %s",
+				domain.ErrInvalidEntry, entry.ID, entry.TransferID, transfer.ID)
+		}
+		balance, ok := balances[entry.AccountID]
+		if !ok {
+			return domain.Transfer{}, fmt.Errorf("%w: entry %s is for account %s, which is not part of this transfer",
+				domain.ErrInvalidEntry, entry.ID, entry.AccountID)
+		}
+		if balances[entry.AccountID], err = balance.Add(entry.Amount); err != nil {
+			return domain.Transfer{}, err
+		}
+	}
+
+	for _, entry := range entries {
+		r.ledgers[entry.AccountID] = append(r.ledgers[entry.AccountID], entry)
+	}
+	r.transfers[transfer.ID] = transfer
+	return transfer, nil
+}
+
+// GetTransfer returns a recorded transfer.
+func (r *InMemoryAccountRepo) GetTransfer(id string) (domain.Transfer, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	transfer, ok := r.transfers[id]
+	if !ok {
+		return domain.Transfer{}, fmt.Errorf("%w: transfer %s", domain.ErrInvalidTransfer, id)
+	}
+	return transfer, nil
+}
+
+// accountState reads an account and its balance. Callers must hold the lock.
+func (r *InMemoryAccountRepo) accountState(accountID string) (domain.AccountState, error) {
+	account, ok := r.accounts[accountID]
+	if !ok {
+		return domain.AccountState{}, fmt.Errorf("%w: %s", domain.ErrAccountNotFound, accountID)
+	}
+	balance, err := r.balanceLock(accountID)
+	if err != nil {
+		return domain.AccountState{}, err
+	}
+	return domain.AccountState{Account: *account, Balance: balance}, nil
 }

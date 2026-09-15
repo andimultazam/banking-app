@@ -11,10 +11,11 @@ import (
 //
 // Amount is signed: positive credits the account, negative debits it.
 type Entry struct {
-	ID        string
-	AccountID string
-	Amount    Money
-	CreatedAt time.Time
+	ID         string
+	AccountID  string
+	Amount     Money
+	TransferID string
+	CreatedAt  time.Time
 }
 
 // NewEntry builds a ledger entry. Zero is allowed here because an account may
