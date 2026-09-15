@@ -3,27 +3,82 @@ package domain
 import (
 	"errors"
 	"fmt"
-
-	"github.com/google/uuid"
+	"strings"
 )
 
 var (
-	ErrAccountNotFound   = errors.New("account not found")
-	ErrAccountExists     = errors.New("account already exists")
-	ErrInvalidAccount    = errors.New("invalid account")
-	ErrInvalidAmount     = errors.New("invalid amount")
-	ErrInvalidEntry      = errors.New("invalid entry")
-	ErrInsufficientFunds = errors.New("insufficient funds")
-	ErrInvalidTransfer   = errors.New("invalid transfer")
+	ErrAccountNotFound    = errors.New("account not found")
+	ErrAccountExists      = errors.New("account already exists")
+	ErrInvalidAccount     = errors.New("invalid account")
+	ErrInvalidAmount      = errors.New("invalid amount")
+	ErrInvalidTransaction = errors.New("invalid transaction")
+	ErrInsufficientFunds  = errors.New("insufficient funds")
 )
 
+type AccountRepository interface {
+	Create(account Account) error
+	Get(id string) (Account, error)
+	Balance(id string) (Money, error)
+}
+
+// AccountType separates a customer's money from the bank's own position
+type AccountType string
+
+const (
+	TypeCustomer AccountType = "CUSTOMER"
+	TypeSystem   AccountType = "SYSTEM"
+)
+
+// System accounts give money somewhere to come from and go to, so that every
+// transaction balances even when it crosses the edge of the bank.
+const (
+	// SystemCustomerDeposits is what the bank owes its customers. It is the
+	// mirror of every customer balance added up, so it sits negative while
+	// anyone holds money: a deposit grows the obligation, a withdrawal shrinks it
+	SystemCustomerDeposits = "SYSTEM_CUSTOMER_DEPOSITS"
+	SystemFeeRevenue       = "SYSTEM_FEE_REVENUE"
+	systemPrefix           = "SYSTEM_"
+)
+
+// SystemAccountID qualifies a system account with a currency, because an
+// account holds exactly one and the bank deals in several.
+func SystemAccountID(base string, currency Currency) string {
+	return base + ":" + string(currency)
+}
+
+// IsSystemAccountID reports whether an id names a system account.
+func IsSystemAccountID(id string) bool { return strings.HasPrefix(id, systemPrefix) }
+
 // Account identifies a ledger and the currency it is denominated in. It holds
-// no balance: the balance is the sum of the account's entries, so there is no
-// stored number that can drift out of step with the history.
+// no balance: the balance is the sum of the legs posted against it, so there is
+// no stored number that can drift out of step with the history.
 type Account struct {
 	ID       string
 	Owner    string
 	Currency Currency
+	Type     AccountType
+}
+
+// NewAccount opens a customer account. It starts empty: money arrives through
+// a transaction like any other movement, never as a field set at creation.
+func NewAccount(owner string, currency Currency) (Account, error) {
+	account := Account{ID: NewID(), Owner: owner, Currency: currency, Type: TypeCustomer}
+	if err := account.Validate(); err != nil {
+		return Account{}, err
+	}
+	return account, nil
+}
+
+// NewSystemAccount opens one of the bank's own accounts.
+func NewSystemAccount(id string, currency Currency) (Account, error) {
+	if !IsSystemAccountID(id) {
+		return Account{}, fmt.Errorf("%w: %s is not a system account id", ErrInvalidAccount, id)
+	}
+	account := Account{ID: id, Owner: "bank", Currency: currency, Type: TypeSystem}
+	if err := account.Validate(); err != nil {
+		return Account{}, err
+	}
+	return account, nil
 }
 
 // Validate reports whether the account is well-formed enough to store.
@@ -34,68 +89,29 @@ func (a Account) Validate() error {
 	if a.Owner == "" {
 		return fmt.Errorf("%w: empty owner", ErrInvalidAccount)
 	}
+	if a.Type != TypeCustomer && a.Type != TypeSystem {
+		return fmt.Errorf("%w: account %s has type %q", ErrInvalidAccount, a.ID, a.Type)
+	}
+	// The id and the type have to agree
+	if IsSystemAccountID(a.ID) != (a.Type == TypeSystem) {
+		return fmt.Errorf("%w: account %s is type %s but its id says otherwise",
+			ErrInvalidAccount, a.ID, a.Type)
+	}
 	if _, err := ParseCurrency(string(a.Currency)); err != nil {
 		return fmt.Errorf("%w: account %s: %w", ErrInvalidAccount, a.ID, err)
 	}
 	return nil
 }
 
-// Balance folds the entries onto a zero balance in the account's currency.
-// Money.Add does the work of rejecting a foreign currency or an overflow.
-//
-// ponytail: O(n) over the whole history every time. Fine while histories are
-// short; cache a running balance or snapshot periodically when they are not.
-func (a Account) Balance(entries []Entry) (Money, error) {
-	balance, err := New(0, a.Currency)
-	if err != nil {
-		return Money{}, err
+// CanHold reports whether the account is allowed to stand at this balance. A
+// customer account may not go negative; a system account is the bank's own
+// position and is expected to, since every deposit pushes its cash account down.
+func (a Account) CanHold(balance Money) error {
+	if a.Type == TypeSystem {
+		return nil
 	}
-	for _, entry := range entries {
-		if entry.AccountID != a.ID {
-			return Money{}, fmt.Errorf("%w: entry %s belongs to account %s, not %s",
-				ErrInvalidEntry, entry.ID, entry.AccountID, a.ID)
-		}
-		if balance, err = balance.Add(entry.Amount); err != nil {
-			return Money{}, err
-		}
+	if balance.Amount() < 0 {
+		return fmt.Errorf("%w: account %s would stand at %s", ErrInsufficientFunds, a.ID, balance)
 	}
-	return balance, nil
+	return nil
 }
-
-// AccountFactory builds new accounts, owning ID generation so callers never
-// mint an ID themselves. The zero value is usable and produces random IDs;
-// tests set NewID to get deterministic ones.
-type AccountFactory struct {
-	NewID func() string
-}
-
-// New builds a valid account together with the opening entry that puts the
-// starting money in it. The two are returned as a pair because an account and
-// the first line of its ledger have to be recorded together or not at all.
-//
-// The opening balance may be zero, since an account can be opened empty, but
-// not negative: an account is not born overdrawn
-func (f AccountFactory) New(owner string, opening Money) (Account, Entry, error) {
-	newID := f.NewID
-	if newID == nil {
-		newID = randomID
-	}
-	account := Account{ID: newID(), Owner: owner, Currency: opening.Currency()}
-	if err := account.Validate(); err != nil {
-		return Account{}, Entry{}, err
-	}
-	if opening.Amount() < 0 {
-		return Account{}, Entry{}, fmt.Errorf("%w: negative opening balance %s", ErrInvalidAccount, opening)
-	}
-	entry, err := NewEntry(account.ID, opening)
-	if err != nil {
-		return Account{}, Entry{}, err
-	}
-	return account, entry, nil
-}
-
-// randomID returns a UUIDv7: a 48-bit millisecond timestamp followed by random
-// bits, so IDs are unguessable but still sort into creation order, in the
-// string form too. NewV7 only fails if the system CSPRNG does, which is not a
-// condition this process can carry on through.
-func randomID() string { return uuid.Must(uuid.NewV7()).String() }
