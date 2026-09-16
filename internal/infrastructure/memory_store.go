@@ -7,14 +7,20 @@ import (
 	"banking-app/internal/domain"
 )
 
-// ledgerStore is the state the two repositories share.
+// InMemoryLedgerStore implements both domain.AccountRepository and
+// domain.TransactionRepository.
 //
-// They are separate types because they serve separate aggregates, but they
-// cannot be separate stores: posting a transaction has to read account
-// balances and write the transaction under one lock, or the balance check it
-// makes is worth nothing. Two stores would mean two locks, and the choice
-// between a lost overdraft guard and an ordering deadlock.
-type ledgerStore struct {
+// They are separate interfaces because they serve separate aggregates, but one
+// implementation, because posting a transaction has to read account balances
+// and write the transaction under one lock. Two stores would mean two locks,
+// and the choice between a lost overdraft guard and an ordering deadlock. A
+// ledger already encompasses the accounts it posts against, so one type is an
+// honest fit rather than a compromise.
+//
+// ponytail: one RWMutex over everything, and balances folded from scratch on
+// every read. Fine at this size; a running balance or per-account locks are the
+// upgrade when a profile says so.
+type InMemoryLedgerStore struct {
 	mu           sync.RWMutex
 	accounts     map[string]domain.Account
 	transactions map[string]domain.Transaction
@@ -22,24 +28,15 @@ type ledgerStore struct {
 	accountTxIDs map[string][]string
 }
 
-// InMemoryAccountRepo stores accounts.
-type InMemoryAccountRepo struct{ *ledgerStore }
-
-// InMemoryTransactionRepo stores posted transactions.
-type InMemoryTransactionRepo struct{ *ledgerStore }
-
-// NewInMemoryLedger returns the two repositories over one store, so that a
-// transaction touching accounts and the ledger still commits atomically.
-func NewInMemoryLedger() (*InMemoryAccountRepo, *InMemoryTransactionRepo) {
-	store := &ledgerStore{
+func NewInMemoryLedgerStore() *InMemoryLedgerStore {
+	return &InMemoryLedgerStore{
 		accounts:     make(map[string]domain.Account),
 		transactions: make(map[string]domain.Transaction),
 		accountTxIDs: make(map[string][]string),
 	}
-	return &InMemoryAccountRepo{store}, &InMemoryTransactionRepo{store}
 }
 
-func (r *InMemoryAccountRepo) Create(account domain.Account) error {
+func (r *InMemoryLedgerStore) CreateAccount(account domain.Account) error {
 	if err := account.Validate(); err != nil {
 		return err
 	}
@@ -52,7 +49,7 @@ func (r *InMemoryAccountRepo) Create(account domain.Account) error {
 	return nil
 }
 
-func (r *InMemoryAccountRepo) Get(id string) (domain.Account, error) {
+func (r *InMemoryLedgerStore) GetAccount(id string) (domain.Account, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	account, ok := r.accounts[id]
@@ -62,7 +59,7 @@ func (r *InMemoryAccountRepo) Get(id string) (domain.Account, error) {
 	return account, nil
 }
 
-func (r *InMemoryAccountRepo) Balance(id string) (domain.Money, error) {
+func (r *InMemoryLedgerStore) Balance(id string) (domain.Money, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return r.balanceLocked(id)
@@ -73,7 +70,7 @@ func (r *InMemoryAccountRepo) Balance(id string) (domain.Money, error) {
 // The balances every leg lands on are read, and the resulting balances checked,
 // under the same write lock that commits them. That is what stops two
 // withdrawals from each seeing enough money and both going through.
-func (r *InMemoryTransactionRepo) Post(transaction domain.Transaction) error {
+func (r *InMemoryLedgerStore) PostTransaction(transaction domain.Transaction) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -112,7 +109,7 @@ func (r *InMemoryTransactionRepo) Post(transaction domain.Transaction) error {
 	return nil
 }
 
-func (r *InMemoryTransactionRepo) Get(id string) (domain.Transaction, error) {
+func (r *InMemoryLedgerStore) GetTransaction(id string) (domain.Transaction, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	transaction, ok := r.transactions[id]
@@ -122,7 +119,7 @@ func (r *InMemoryTransactionRepo) Get(id string) (domain.Transaction, error) {
 	return transaction, nil
 }
 
-func (r *InMemoryTransactionRepo) ForAccount(accountID string) ([]domain.Transaction, error) {
+func (r *InMemoryLedgerStore) TransactionsFor(accountID string) ([]domain.Transaction, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	if _, ok := r.accounts[accountID]; !ok {
@@ -139,7 +136,7 @@ func (r *InMemoryTransactionRepo) ForAccount(accountID string) ([]domain.Transac
 // accountForLeg returns the account a leg posts against, opening the bank's own
 // accounts on first use so that no bootstrap step has to remember to. A missing
 // customer account is still an error: a typo must not quietly become a ledger.
-func (s *ledgerStore) accountForLeg(leg domain.Leg, currency domain.Currency) (domain.Account, error) {
+func (s *InMemoryLedgerStore) accountForLeg(leg domain.Leg, currency domain.Currency) (domain.Account, error) {
 	account, ok := s.accounts[leg.AccountID]
 	if !ok {
 		if !domain.IsSystemAccountID(leg.AccountID) {
@@ -160,7 +157,7 @@ func (s *ledgerStore) accountForLeg(leg domain.Leg, currency domain.Currency) (d
 }
 
 // balanceLocked folds every leg posted against the account. Callers hold the lock.
-func (s *ledgerStore) balanceLocked(id string) (domain.Money, error) {
+func (s *InMemoryLedgerStore) balanceLocked(id string) (domain.Money, error) {
 	account, ok := s.accounts[id]
 	if !ok {
 		return domain.Money{}, fmt.Errorf("%w: %s", domain.ErrAccountNotFound, id)
@@ -169,8 +166,8 @@ func (s *ledgerStore) balanceLocked(id string) (domain.Money, error) {
 	if err != nil {
 		return domain.Money{}, err
 	}
-	for _, id := range s.accountTxIDs[id] {
-		for _, leg := range s.transactions[id].Legs {
+	for _, transactionID := range s.accountTxIDs[id] {
+		for _, leg := range s.transactions[transactionID].Legs {
 			if leg.AccountID != id {
 				continue
 			}

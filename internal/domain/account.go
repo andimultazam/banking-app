@@ -16,8 +16,8 @@ var (
 )
 
 type AccountRepository interface {
-	Create(account Account) error
-	Get(id string) (Account, error)
+	CreateAccount(account Account) error
+	GetAccount(id string) (Account, error)
 	Balance(id string) (Money, error)
 }
 
@@ -57,12 +57,14 @@ type Account struct {
 	Owner    string
 	Currency Currency
 	Type     AccountType
+	// Tier selects which fee policy prices this account's transactions.
+	Tier AccountTier
 }
 
 // NewAccount opens a customer account. It starts empty: money arrives through
 // a transaction like any other movement, never as a field set at creation.
-func NewAccount(owner string, currency Currency) (Account, error) {
-	account := Account{ID: NewID(), Owner: owner, Currency: currency, Type: TypeCustomer}
+func NewAccount(owner string, currency Currency, tier AccountTier) (Account, error) {
+	account := Account{ID: NewID(), Owner: owner, Currency: currency, Type: TypeCustomer, Tier: tier}
 	if err := account.Validate(); err != nil {
 		return Account{}, err
 	}
@@ -74,7 +76,7 @@ func NewSystemAccount(id string, currency Currency) (Account, error) {
 	if !IsSystemAccountID(id) {
 		return Account{}, fmt.Errorf("%w: %s is not a system account id", ErrInvalidAccount, id)
 	}
-	account := Account{ID: id, Owner: "bank", Currency: currency, Type: TypeSystem}
+	account := Account{ID: id, Owner: "bank", Currency: currency, Type: TypeSystem, Tier: TierStandard}
 	if err := account.Validate(); err != nil {
 		return Account{}, err
 	}
@@ -99,6 +101,11 @@ func (a Account) Validate() error {
 	}
 	if _, err := ParseCurrency(string(a.Currency)); err != nil {
 		return fmt.Errorf("%w: account %s: %w", ErrInvalidAccount, a.ID, err)
+	}
+	switch a.Tier {
+	case TierStandard, TierPremium, TierVIP:
+	default:
+		return fmt.Errorf("%w: account %s has tier %q", ErrInvalidAccount, a.ID, a.Tier)
 	}
 	return nil
 }

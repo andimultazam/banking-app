@@ -11,9 +11,14 @@ import (
 // of the ledger: every movement of money is one transaction, so there is
 // exactly one operation an implementation has to make atomic.
 type TransactionRepository interface {
-	Post(transaction Transaction) error
-	Get(id string) (Transaction, error)
-	ForAccount(accountID string) ([]Transaction, error)
+	// PostTransaction records every leg or none of them, refusing the
+	// transaction if any account it touches could not hold the resulting
+	// balance.
+	PostTransaction(transaction Transaction) error
+	GetTransaction(id string) (Transaction, error)
+	// TransactionsFor returns every transaction with a leg on the account,
+	// oldest first.
+	TransactionsFor(accountID string) ([]Transaction, error)
 }
 
 // TransactionType says what a transaction was for. It is stored rather than

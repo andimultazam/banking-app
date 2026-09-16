@@ -2,13 +2,17 @@ package app
 
 import (
 	"fmt"
+	"time"
 
 	"banking-app/internal/domain"
 )
 
-// FeePolicy decides what the bank charges
-type FeePolicy interface {
-	WithdrawalFee(amount domain.Money) (domain.Money, error)
+// FeePolicyRegistry resolves the policy that prices an account, so the schedule
+// is data the bank configures rather than a branch in the service. Declared
+// here, in the package that consumes it; the policies it returns are
+// domain.FeePolicy, which both sides name.
+type FeePolicyRegistry interface {
+	GetPolicy(tier domain.AccountTier) (domain.FeePolicy, error)
 }
 
 // BankingService orchestrates the ledger. It holds no rules of its own: it
@@ -17,15 +21,15 @@ type FeePolicy interface {
 type BankingService struct {
 	accountRepo     domain.AccountRepository
 	transactionRepo domain.TransactionRepository
-	feePolicy       FeePolicy
+	feePolicies     FeePolicyRegistry
 }
 
 func NewBankingService(
 	accountRepo domain.AccountRepository,
 	transactionRepo domain.TransactionRepository,
-	feePolicy FeePolicy,
+	feePolicies FeePolicyRegistry,
 ) *BankingService {
-	return &BankingService{accountRepo: accountRepo, transactionRepo: transactionRepo, feePolicy: feePolicy}
+	return &BankingService{accountRepo: accountRepo, transactionRepo: transactionRepo, feePolicies: feePolicies}
 }
 
 // requireCustomerAccount refuses a system account id supplied by a caller.
@@ -43,16 +47,16 @@ func requireCustomerAccount(accountID string) error {
 
 // OpenAccount opens an empty customer account. Money arrives through a deposit
 // like any other movement, so there is no opening balance to record here.
-func (s *BankingService) OpenAccount(owner, currency string) (domain.Account, error) {
+func (s *BankingService) OpenAccount(owner, currency string, tier domain.AccountTier) (domain.Account, error) {
 	parsed, err := domain.ParseCurrency(currency)
 	if err != nil {
 		return domain.Account{}, err
 	}
-	account, err := domain.NewAccount(owner, parsed)
+	account, err := domain.NewAccount(owner, parsed, tier)
 	if err != nil {
 		return domain.Account{}, err
 	}
-	if err := s.accountRepo.Create(account); err != nil {
+	if err := s.accountRepo.CreateAccount(account); err != nil {
 		return domain.Account{}, err
 	}
 	return account, nil
@@ -85,7 +89,7 @@ func (s *BankingService) Deposit(accountID, amount, currency string) error {
 	if err != nil {
 		return err
 	}
-	return s.transactionRepo.Post(transaction)
+	return s.transactionRepo.PostTransaction(transaction)
 }
 
 // Withdraw applies the fee policy and posts a two- or three-leg balanced
@@ -103,7 +107,23 @@ func (s *BankingService) Withdraw(accountID, amount, currency string) error {
 		return fmt.Errorf("%w: withdrawal must be positive, got %s", domain.ErrInvalidAmount, requested)
 	}
 
-	fee, err := s.feePolicy.WithdrawalFee(requested)
+	// Resolve the policy from the account's tier, then price the withdrawal
+	// with it. Which policy is the registry's decision; what it charges is the
+	// policy's.
+	account, err := s.accountRepo.GetAccount(accountID)
+	if err != nil {
+		return err
+	}
+	feePolicy, err := s.feePolicies.GetPolicy(account.Tier)
+	if err != nil {
+		return err
+	}
+	fee, err := feePolicy.CalculateFee(domain.TransactionContext{
+		Type:    domain.TypeWithdrawal,
+		Account: account,
+		Amount:  requested,
+		Now:     time.Now().UTC(),
+	})
 	if err != nil {
 		return err
 	}
@@ -134,7 +154,7 @@ func (s *BankingService) Withdraw(accountID, amount, currency string) error {
 	if err != nil {
 		return err
 	}
-	return s.transactionRepo.Post(transaction)
+	return s.transactionRepo.PostTransaction(transaction)
 }
 
 // Transfer posts a two-leg transaction moving money directly between accounts:
@@ -172,7 +192,7 @@ func (s *BankingService) Transfer(fromID, toID, amount, currency string) error {
 	if err != nil {
 		return err
 	}
-	return s.transactionRepo.Post(transaction)
+	return s.transactionRepo.PostTransaction(transaction)
 }
 
 // Balance returns what the account's legs add up to.
@@ -182,5 +202,5 @@ func (s *BankingService) Balance(accountID string) (domain.Money, error) {
 
 // History returns every transaction touching the account, oldest first.
 func (s *BankingService) History(accountID string) ([]domain.Transaction, error) {
-	return s.transactionRepo.ForAccount(accountID)
+	return s.transactionRepo.TransactionsFor(accountID)
 }

@@ -12,31 +12,45 @@ import (
 
 // The real implementations must satisfy the interfaces the service declares.
 var (
-	_ domain.AccountRepository     = (*infrastructure.InMemoryAccountRepo)(nil)
-	_ domain.TransactionRepository = (*infrastructure.InMemoryTransactionRepo)(nil)
-	_ FeePolicy                    = policy.NoFee{}
-	_ FeePolicy                    = policy.FlatFee{}
+	_ domain.AccountRepository     = (*infrastructure.InMemoryLedgerStore)(nil)
+	_ domain.TransactionRepository = (*infrastructure.InMemoryLedgerStore)(nil)
+	_ FeePolicyRegistry            = (*policy.DefaultFeePolicyRegistry)(nil)
+	_ domain.FeePolicy             = policy.ZeroFee{}
+	_ domain.FeePolicy             = policy.FlatFee{}
+	_ domain.FeePolicy             = policy.TieredFee{}
 )
 
-func newService() (*BankingService, *infrastructure.InMemoryAccountRepo) {
-	accounts, transactions := infrastructure.NewInMemoryLedger()
-	return NewBankingService(accounts, transactions, policy.NoFee{}), accounts
+// zeroFees prices every tier at nothing, so tests that are not about fees do
+// not have to care which tier an account is on.
+func zeroFees() *policy.DefaultFeePolicyRegistry {
+	r := policy.NewFeePolicyRegistry()
+	for _, tier := range []domain.AccountTier{domain.TierStandard, domain.TierPremium, domain.TierVIP} {
+		r.Set(tier, policy.ZeroFee{})
+	}
+	return r
 }
 
-func newServiceWithFee(t *testing.T, fee string) (*BankingService, *infrastructure.InMemoryAccountRepo) {
+func newService() (*BankingService, *infrastructure.InMemoryLedgerStore) {
+	store := infrastructure.NewInMemoryLedgerStore()
+	return NewBankingService(store, store, zeroFees()), store
+}
+
+func newServiceWithFee(t *testing.T, fee string) (*BankingService, *infrastructure.InMemoryLedgerStore) {
 	t.Helper()
 	amount, err := domain.ParseMoney(fee)
 	if err != nil {
 		t.Fatalf("ParseMoney(%q): %v", fee, err)
 	}
-	accounts, transactions := infrastructure.NewInMemoryLedger()
-	return NewBankingService(accounts, transactions, policy.FlatFee{amount.Currency(): amount}), accounts
+	registry := policy.NewFeePolicyRegistry()
+	registry.Set(domain.TierStandard, policy.FlatFee{amount.Currency(): amount})
+	store := infrastructure.NewInMemoryLedgerStore()
+	return NewBankingService(store, store, registry), store
 }
 
 // openFunded opens an account and deposits into it, the usual starting point.
 func openFunded(t *testing.T, s *BankingService, owner, amount, currency string) domain.Account {
 	t.Helper()
-	account, err := s.OpenAccount(owner, currency)
+	account, err := s.OpenAccount(owner, currency, domain.TierStandard)
 	if err != nil {
 		t.Fatalf("OpenAccount: %v", err)
 	}
@@ -57,7 +71,7 @@ func balanceOf(t *testing.T, s *BankingService, id string) string {
 	return balance.String()
 }
 
-func systemBalance(t *testing.T, repo *infrastructure.InMemoryAccountRepo, base, currency string) string {
+func systemBalance(t *testing.T, repo *infrastructure.InMemoryLedgerStore, base, currency string) string {
 	t.Helper()
 	balance, err := repo.Balance(domain.SystemAccountID(base, domain.Currency(currency)))
 	if err != nil {
@@ -68,7 +82,7 @@ func systemBalance(t *testing.T, repo *infrastructure.InMemoryAccountRepo, base,
 
 func TestOpenAccountStartsEmpty(t *testing.T) {
 	s, _ := newService()
-	account, err := s.OpenAccount("alice", "USD")
+	account, err := s.OpenAccount("alice", "USD", domain.TierStandard)
 	if err != nil {
 		t.Fatalf("OpenAccount: %v", err)
 	}
@@ -92,7 +106,7 @@ func TestOpenAccountRejects(t *testing.T) {
 		"empty currency":   {"alice", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := s.OpenAccount(tt.owner, tt.currency); err == nil {
+			if _, err := s.OpenAccount(tt.owner, tt.currency, domain.TierStandard); err == nil {
 				t.Error("expected an error")
 			}
 		})

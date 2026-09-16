@@ -96,7 +96,7 @@ func TestNewTransactionRejects(t *testing.T) {
 }
 
 func TestAccountCanHold(t *testing.T) {
-	customer := Account{ID: "acc-1", Owner: "alice", Currency: "USD", Type: TypeCustomer}
+	customer := Account{ID: "acc-1", Owner: "alice", Currency: "USD", Type: TypeCustomer, Tier: TierStandard}
 	system := Account{ID: SystemCustomerDeposits + ":USD", Owner: "bank", Currency: "USD", Type: TypeSystem}
 
 	if err := customer.CanHold(usd(t, "0.00 USD")); err != nil {
@@ -118,10 +118,10 @@ func TestAccountCanHold(t *testing.T) {
 func TestValidateRejectsMismatchedIDAndType(t *testing.T) {
 	tests := map[string]Account{
 		"customer id claiming to be a system account": {
-			ID: NewID(), Owner: "mallory", Currency: "USD", Type: TypeSystem,
+			ID: NewID(), Owner: "mallory", Currency: "USD", Type: TypeSystem, Tier: TierStandard,
 		},
 		"system id claiming to be a customer account": {
-			ID: SystemAccountID(SystemCustomerDeposits, "USD"), Owner: "mallory", Currency: "USD", Type: TypeCustomer,
+			ID: SystemAccountID(SystemCustomerDeposits, "USD"), Owner: "mallory", Currency: "USD", Type: TypeCustomer, Tier: TierStandard,
 		},
 	}
 	for name, account := range tests {
@@ -133,7 +133,7 @@ func TestValidateRejectsMismatchedIDAndType(t *testing.T) {
 	}
 
 	// The honest pairings still pass.
-	customer, err := NewAccount("alice", "USD")
+	customer, err := NewAccount("alice", "USD", TierStandard)
 	if err != nil {
 		t.Fatalf("NewAccount: %v", err)
 	}
