@@ -56,10 +56,8 @@ func (s *BankingService) OpenAccount(owner, currency string, tier domain.Account
 	if err != nil {
 		return domain.Account{}, err
 	}
-	if err := s.accountRepo.CreateAccount(account); err != nil {
-		return domain.Account{}, err
-	}
-	return account, nil
+	// The store issues the number and hands the account back carrying it.
+	return s.accountRepo.CreateAccount(account)
 }
 
 // Deposit posts a two-leg balanced transaction:

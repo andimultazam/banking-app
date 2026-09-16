@@ -2,6 +2,7 @@ package infrastructure
 
 import (
 	"fmt"
+	"strconv"
 	"sync"
 
 	"banking-app/internal/domain"
@@ -26,27 +27,51 @@ type InMemoryLedgerStore struct {
 	transactions map[string]domain.Transaction
 	// accountTxIDs indexes transactions by the accounts
 	accountTxIDs map[string][]string
+	// nextAccount is the account number sequence. It starts high so that an
+	// account number is never a small, guessable-looking integer and always has
+	// the same shape.
+	nextAccount uint64
 }
+
+// firstAccountID is where the account number sequence starts.
+const firstAccountID = 1_000_000
 
 func NewInMemoryLedgerStore() *InMemoryLedgerStore {
 	return &InMemoryLedgerStore{
 		accounts:     make(map[string]domain.Account),
 		transactions: make(map[string]domain.Transaction),
 		accountTxIDs: make(map[string][]string),
+		nextAccount:  firstAccountID,
 	}
 }
 
-func (r *InMemoryLedgerStore) CreateAccount(account domain.Account) error {
-	if err := account.Validate(); err != nil {
-		return err
-	}
+// nextAccountIDLocked hands out the next account number. Numbers are never
+// reused, and a gap is harmless: an allocated number that is never stored is
+// the same nothing as a number never allocated. Callers hold the write lock.
+func (r *InMemoryLedgerStore) nextAccountIDLocked() string {
+	id := r.nextAccount
+	r.nextAccount++
+	return strconv.FormatUint(id, 10)
+}
+
+// CreateAccount stores the account, issuing its number, and returns it with
+// that number filled in. An account that already carries one keeps it, so the
+// bank's own accounts and anything restored from elsewhere still go in as they
+// are.
+func (r *InMemoryLedgerStore) CreateAccount(account domain.Account) (domain.Account, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if account.ID == "" {
+		account.ID = r.nextAccountIDLocked()
+	}
+	if err := account.Validate(); err != nil {
+		return domain.Account{}, err
+	}
 	if _, exists := r.accounts[account.ID]; exists {
-		return fmt.Errorf("%w: %s", domain.ErrAccountExists, account.ID)
+		return domain.Account{}, fmt.Errorf("%w: %s", domain.ErrAccountExists, account.ID)
 	}
 	r.accounts[account.ID] = account
-	return nil
+	return account, nil
 }
 
 func (r *InMemoryLedgerStore) GetAccount(id string) (domain.Account, error) {

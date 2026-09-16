@@ -137,6 +137,12 @@ func TestValidateRejectsMismatchedIDAndType(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewAccount: %v", err)
 	}
+	// A new account has no number until the store issues one, so it is not yet
+	// storable; with one, it is.
+	if err := customer.Validate(); err == nil {
+		t.Error("an account with no number was accepted as storable")
+	}
+	customer.ID = "1000000"
 	if err := customer.Validate(); err != nil {
 		t.Errorf("a customer account was rejected: %v", err)
 	}

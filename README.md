@@ -45,11 +45,11 @@ would open a fresh, empty bank every time you ran it.
 | `help` | Prints the command list. |
 | `quit` | Leaves. `exit` and end-of-input do the same. |
 
-Accounts are identified by a UUID, which `open` prints. Typing that out is
-miserable, so an account opened in this session can also be named by its owner:
-`deposit alice 100.00 USD` works as well as `deposit 01a0a582-… 100.00 USD`.
-The alias is a convenience of the shell and means nothing to the ledger, so it
-is forgotten when the process exits.
+Accounts are numbered from 1000000, issued in sequence as they are opened, and
+`open` prints the number. An account opened in this session can also be named
+by its owner: `deposit alice 100.00 USD` works as well as
+`deposit 1000000 100.00 USD`. The alias is a convenience of the shell and means
+nothing to the ledger, so it is forgotten when the process exits.
 
 Amounts are decimal strings and the currency is separate: `100.00 USD`, not
 `$100`. Up to six decimal places are kept exactly, so `0.000001 USD` is a real

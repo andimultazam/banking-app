@@ -535,3 +535,55 @@ func TestGuardDoesNotBlockCustomerTransfers(t *testing.T) {
 		t.Errorf("balance = %s, want 30.00 USD", got)
 	}
 }
+
+func TestOpenAccountNumbersRunInSequence(t *testing.T) {
+	s, _ := newService()
+
+	alice, err := s.OpenAccount("alice", "USD", domain.TierStandard)
+	if err != nil {
+		t.Fatalf("OpenAccount: %v", err)
+	}
+	bob, err := s.OpenAccount("bob", "USD", domain.TierStandard)
+	if err != nil {
+		t.Fatalf("OpenAccount: %v", err)
+	}
+	if alice.ID != "1000000" || bob.ID != "1000001" {
+		t.Errorf("account numbers = %s and %s, want 1000000 and 1000001", alice.ID, bob.ID)
+	}
+}
+
+// Opening accounts at once must not hand two customers the same number.
+func TestOpenAccountConcurrentNumbersAreUnique(t *testing.T) {
+	s, store := newService()
+
+	const n = 200
+	ids := make([]string, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			account, err := s.OpenAccount("alice", "USD", domain.TierStandard)
+			if err != nil {
+				t.Errorf("OpenAccount: %v", err)
+				return
+			}
+			ids[i] = account.ID
+		}()
+	}
+	wg.Wait()
+
+	seen := make(map[string]bool, n)
+	for _, id := range ids {
+		if id == "" {
+			t.Fatal("an account was never opened")
+		}
+		if seen[id] {
+			t.Fatalf("account number %s was issued twice", id)
+		}
+		seen[id] = true
+		if _, err := store.GetAccount(id); err != nil {
+			t.Errorf("GetAccount(%s): %v", id, err)
+		}
+	}
+}

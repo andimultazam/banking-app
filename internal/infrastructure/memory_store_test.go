@@ -20,12 +20,13 @@ func money(t *testing.T, s string) domain.Money {
 // fund opens an account and puts money in it against the bank's cash account.
 func fund(t *testing.T, store *InMemoryLedgerStore, owner, amount string) domain.Account {
 	t.Helper()
-	account, err := domain.NewAccount(owner, money(t, amount).Currency(), domain.TierStandard)
+	proposed, err := domain.NewAccount(owner, money(t, amount).Currency(), domain.TierStandard)
 	if err != nil {
 		t.Fatalf("NewAccount: %v", err)
 	}
-	if err := store.CreateAccount(account); err != nil {
-		t.Fatalf("Create: %v", err)
+	account, err := store.CreateAccount(proposed)
+	if err != nil {
+		t.Fatalf("CreateAccount: %v", err)
 	}
 	opening := money(t, amount)
 	if opening.IsZero() {
@@ -76,7 +77,7 @@ func TestCreateAccountAndGet(t *testing.T) {
 	if got != account {
 		t.Errorf("GetAccount = %+v, want %+v", got, account)
 	}
-	if err := store.CreateAccount(account); !errors.Is(err, domain.ErrAccountExists) {
+	if _, err := store.CreateAccount(account); !errors.Is(err, domain.ErrAccountExists) {
 		t.Errorf("duplicate Create = %v, want ErrAccountExists", err)
 	}
 }
@@ -253,5 +254,96 @@ func TestPostConcurrent(t *testing.T) {
 	}
 	if history, _ := store.TransactionsFor(to.ID); len(history) != posted {
 		t.Errorf("recipient has %d transactions, want %d", len(history), posted)
+	}
+}
+
+// Account numbers come from a sequence, the way a database would issue them:
+// the caller never supplies or asks for one.
+func TestCreateAccountIssuesNumbersInSequence(t *testing.T) {
+	store := NewInMemoryLedgerStore()
+
+	for _, want := range []string{"1000000", "1000001", "1000002"} {
+		proposed, err := domain.NewAccount("alice", "USD", domain.TierStandard)
+		if err != nil {
+			t.Fatalf("NewAccount: %v", err)
+		}
+		if proposed.ID != "" {
+			t.Fatalf("a new account already carried the number %s", proposed.ID)
+		}
+		account, err := store.CreateAccount(proposed)
+		if err != nil {
+			t.Fatalf("CreateAccount: %v", err)
+		}
+		if account.ID != want {
+			t.Errorf("account number = %s, want %s", account.ID, want)
+		}
+	}
+	// A fresh store starts over; numbers are the store's, not the process's.
+	fresh, _ := domain.NewAccount("alice", "USD", domain.TierStandard)
+	stored, err := NewInMemoryLedgerStore().CreateAccount(fresh)
+	if err != nil {
+		t.Fatalf("CreateAccount: %v", err)
+	}
+	if stored.ID != "1000000" {
+		t.Errorf("a new store started at %s, want 1000000", stored.ID)
+	}
+}
+
+// An account that already carries a number keeps it, so the bank's own
+// accounts and anything restored from elsewhere go in unchanged.
+func TestCreateAccountKeepsAnExistingNumber(t *testing.T) {
+	store := NewInMemoryLedgerStore()
+
+	system, err := domain.NewSystemAccount(domain.SystemAccountID(domain.SystemFeeRevenue, "USD"), "USD")
+	if err != nil {
+		t.Fatalf("NewSystemAccount: %v", err)
+	}
+	stored, err := store.CreateAccount(system)
+	if err != nil {
+		t.Fatalf("CreateAccount: %v", err)
+	}
+	if stored.ID != system.ID {
+		t.Errorf("account number = %s, want %s", stored.ID, system.ID)
+	}
+}
+
+// Numbers must never be handed out twice, however many callers open at once.
+func TestCreateAccountConcurrentNumbersAreUnique(t *testing.T) {
+	store := NewInMemoryLedgerStore()
+
+	const n = 500
+	ids := make([]string, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			proposed, err := domain.NewAccount("alice", "USD", domain.TierStandard)
+			if err != nil {
+				t.Errorf("NewAccount: %v", err)
+				return
+			}
+			account, err := store.CreateAccount(proposed)
+			if err != nil {
+				t.Errorf("CreateAccount: %v", err)
+				return
+			}
+			ids[i] = account.ID
+		}()
+	}
+	wg.Wait()
+
+	seen := make(map[string]bool, n)
+	for _, id := range ids {
+		if id == "" {
+			t.Fatal("an account was never opened")
+		}
+		if seen[id] {
+			t.Fatalf("account number %s was issued twice", id)
+		}
+		seen[id] = true
+	}
+	if len(seen) != n {
+		t.Errorf("got %d distinct numbers, want %d", len(seen), n)
 	}
 }

@@ -16,7 +16,10 @@ var (
 )
 
 type AccountRepository interface {
-	CreateAccount(account Account) error
+	// CreateAccount stores the account and returns it with its number filled
+	// in. Numbers come from the store, the way a database sequence does, so a
+	// caller opening an account neither supplies one nor asks for one.
+	CreateAccount(account Account) (Account, error)
 	GetAccount(id string) (Account, error)
 	Balance(id string) (Money, error)
 }
@@ -61,11 +64,13 @@ type Account struct {
 	Tier AccountTier
 }
 
-// NewAccount opens a customer account. It starts empty: money arrives through
-// a transaction like any other movement, never as a field set at creation.
+// NewAccount describes a customer account to open. It carries no number: the
+// store issues one when it records the account. It also starts empty, because
+// money arrives through a transaction like any other movement, never as a field
+// set at creation.
 func NewAccount(owner string, currency Currency, tier AccountTier) (Account, error) {
-	account := Account{ID: NewID(), Owner: owner, Currency: currency, Type: TypeCustomer, Tier: tier}
-	if err := account.Validate(); err != nil {
+	account := Account{Owner: owner, Currency: currency, Type: TypeCustomer, Tier: tier}
+	if err := account.validateDetails(); err != nil {
 		return Account{}, err
 	}
 	return account, nil
@@ -83,21 +88,29 @@ func NewSystemAccount(id string, currency Currency) (Account, error) {
 	return account, nil
 }
 
-// Validate reports whether the account is well-formed enough to store.
+// Validate reports whether the account is well-formed enough to store. An
+// account still waiting for its number fails here by design: only the store
+// issues numbers, so only the store can hand back a storable account.
 func (a Account) Validate() error {
 	if a.ID == "" {
 		return fmt.Errorf("%w: empty id", ErrInvalidAccount)
 	}
+
+	if IsSystemAccountID(a.ID) != (a.Type == TypeSystem) {
+		return fmt.Errorf("%w: account %s is type %s but its id says otherwise",
+			ErrInvalidAccount, a.ID, a.Type)
+	}
+	return a.validateDetails()
+}
+
+// validateDetails checks everything that does not depend on the account having
+// been issued a number yet.
+func (a Account) validateDetails() error {
 	if a.Owner == "" {
 		return fmt.Errorf("%w: empty owner", ErrInvalidAccount)
 	}
 	if a.Type != TypeCustomer && a.Type != TypeSystem {
 		return fmt.Errorf("%w: account %s has type %q", ErrInvalidAccount, a.ID, a.Type)
-	}
-	// The id and the type have to agree
-	if IsSystemAccountID(a.ID) != (a.Type == TypeSystem) {
-		return fmt.Errorf("%w: account %s is type %s but its id says otherwise",
-			ErrInvalidAccount, a.ID, a.Type)
 	}
 	if _, err := ParseCurrency(string(a.Currency)); err != nil {
 		return fmt.Errorf("%w: account %s: %w", ErrInvalidAccount, a.ID, err)
