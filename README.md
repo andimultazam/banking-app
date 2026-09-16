@@ -1,6 +1,6 @@
 # banking-app
 
-[![CI](https://github.com/andimultazam/banking-app/actions/workflows/ci.yml/badge.svg)](https://github.com/andimultazam/banking-app/actions/workflows/ci.yml)
+[![CI](https://github.com/andimultazam/banking-app/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/andimultazam/banking-app/actions/workflows/ci.yml)
 
 A double-entry ledger with a terminal shell. Every movement of money is one
 balanced transaction, so the books always net to zero.
@@ -24,7 +24,7 @@ You get a prompt. Type `help` for the command list, `quit` to leave.
 ```
 banking-app. type help for commands, quit to exit.
 > open alice USD
-opened 01a0a582-0043-7343-b88b-5f2bdbe8b383 for alice in USD
+opened 1000000 for alice in USD (STANDARD)
 > deposit alice 100.00 USD
 alice: 100.00 USD
 ```
@@ -71,7 +71,7 @@ transaction.
 
 ```
 > open alice USD VIP
-opened 01a0a582-… for alice in USD (VIP)
+opened 1000000 for alice in USD (VIP)
 > deposit alice 1000.00 USD
 alice: 1000.00 USD
 > withdraw alice 600.00 USD
@@ -101,13 +101,13 @@ EOF
 ```
 
 ```
-opened 01a0a582-0043-7343-b88b-5f2bdbe8b383 for alice in USD
-opened 01a0a582-0043-76ca-9496-de716b398d0f for bob in USD
+opened 1000000 for alice in USD (STANDARD)
+opened 1000001 for bob in USD (STANDARD)
 alice: 100.00 USD
 alice: 70.00 USD
 bob: 30.00 USD
-alice        01a0a582-0043-7343-b88b-5f2bdbe8b383   70.00 USD
-bob          01a0a582-0043-76ca-9496-de716b398d0f   30.00 USD
+alice        1000000                                70.00 USD
+bob          1000001                                30.00 USD
 ```
 
 A failed command prints an error and the script carries on, but the process
@@ -121,11 +121,11 @@ every balance exactly as it was.
 
 ```
 > withdraw alice 999.00 USD
-error: insufficient funds: account 01a0a582-… would stand at -929.50 USD
+error: insufficient funds: account 1000000 would stand at -930.00 USD
 > transfer alice alice 1.00 USD
-error: invalid transaction: cannot transfer to the same account 01a0a582-…
+error: invalid transaction: cannot transfer to the same account 1000000
 > deposit alice 10.00 EUR
-error: currency mismatch: account 01a0a582-… holds USD, leg is EUR
+error: currency mismatch: account 1000000 holds USD, leg is EUR
 > transfer SYSTEM_CUSTOMER_DEPOSITS:USD alice 1000000.00 USD
 error: invalid account: SYSTEM_CUSTOMER_DEPOSITS:USD is not a customer account
 ```
