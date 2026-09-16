@@ -1,5 +1,7 @@
 # banking-app
 
+[![CI](https://github.com/andimultazam/banking-app/actions/workflows/ci.yml/badge.svg)](https://github.com/andimultazam/banking-app/actions/workflows/ci.yml)
+
 A double-entry ledger with a terminal shell. Every movement of money is one
 balanced transaction, so the books always net to zero.
 
@@ -144,8 +146,10 @@ make test    # go test ./...
 make race    # go test -race ./...
 make vet     # go vet ./...
 make fmt     # gofmt -l -w .
-make check   # vet + race, run this before committing
+make check   # vet + wire-check + race, run this before committing
 ```
+
+`make check` is what CI runs
 
 Layout:
 
