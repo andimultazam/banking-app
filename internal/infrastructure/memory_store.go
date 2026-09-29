@@ -187,7 +187,7 @@ func (s *InMemoryLedgerStore) balanceLocked(id string) (domain.Money, error) {
 	if !ok {
 		return domain.Money{}, fmt.Errorf("%w: %s", domain.ErrAccountNotFound, id)
 	}
-	balance, err := domain.New(0, account.Currency)
+	balance, err := domain.NewMoney(0, account.Currency)
 	if err != nil {
 		return domain.Money{}, err
 	}

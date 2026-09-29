@@ -76,7 +76,7 @@ func NewTransaction(id string, kind TransactionType, legs []Leg) (Transaction, e
 	}
 
 	built := make([]Leg, 0, len(legs))
-	sum, err := New(0, legs[0].Amount.Currency())
+	sum, err := NewMoney(0, legs[0].Amount.Currency())
 	if err != nil {
 		return Transaction{}, fmt.Errorf("%w: transaction %s: %w", ErrInvalidTransaction, id, err)
 	}

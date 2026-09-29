@@ -107,7 +107,7 @@ func TestString(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.want, func(t *testing.T) {
-			m, err := New(tt.amount, tt.currency)
+			m, err := NewMoney(tt.amount, tt.currency)
 			if err != nil {
 				t.Fatalf("New: %v", err)
 			}
@@ -178,9 +178,9 @@ func TestCurrencyMismatch(t *testing.T) {
 }
 
 func TestOverflow(t *testing.T) {
-	max, _ := New(math.MaxInt64, "USD")
-	min, _ := New(math.MinInt64, "USD")
-	one, _ := New(1, "USD")
+	max, _ := NewMoney(math.MaxInt64, "USD")
+	min, _ := NewMoney(math.MinInt64, "USD")
+	one, _ := NewMoney(1, "USD")
 
 	if _, err := max.Add(one); !errors.Is(err, ErrOverflow) {
 		t.Errorf("max+1 error = %v, want ErrOverflow", err)
@@ -226,8 +226,8 @@ func TestCmpAndIsZero(t *testing.T) {
 
 func TestNewRejectsBadCurrency(t *testing.T) {
 	for _, c := range []Currency{"dollars", "ABC", "usd", "XXX", ""} {
-		if _, err := New(1, c); !errors.Is(err, ErrInvalidCurrency) {
-			t.Errorf("New(1, %q) error = %v, want ErrInvalidCurrency", c, err)
+		if _, err := NewMoney(1, c); !errors.Is(err, ErrInvalidCurrency) {
+			t.Errorf("NewMoney(1, %q) error = %v, want ErrInvalidCurrency", c, err)
 		}
 	}
 }
@@ -266,7 +266,7 @@ func TestNeg(t *testing.T) {
 }
 
 func TestNegOverflow(t *testing.T) {
-	min, err := New(math.MinInt64, "USD")
+	min, err := NewMoney(math.MinInt64, "USD")
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

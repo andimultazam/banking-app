@@ -14,20 +14,22 @@ import (
 var (
 	_ domain.AccountRepository     = (*infrastructure.InMemoryLedgerStore)(nil)
 	_ domain.TransactionRepository = (*infrastructure.InMemoryLedgerStore)(nil)
-	_ FeePolicyRegistry            = (*policy.DefaultFeePolicyRegistry)(nil)
+	_ FeePolicyRegistry            = (*policy.TierRegistry)(nil)
 	_ domain.FeePolicy             = policy.ZeroFee{}
 	_ domain.FeePolicy             = policy.FlatFee{}
 	_ domain.FeePolicy             = policy.TieredFee{}
+	_ domain.FeePolicy             = policy.WeekendSurcharge{}
+	_ domain.FeePolicy             = policy.PromoDiscount{}
+	_ domain.FeePolicy             = (*policy.CompositeFeePolicy)(nil)
 )
 
 // zeroFees prices every tier at nothing, so tests that are not about fees do
 // not have to care which tier an account is on.
-func zeroFees() *policy.DefaultFeePolicyRegistry {
-	r := policy.NewFeePolicyRegistry()
-	for _, tier := range []domain.AccountTier{domain.TierStandard, domain.TierPremium, domain.TierVIP} {
-		r.Set(tier, policy.ZeroFee{})
-	}
-	return r
+func zeroFees() *policy.TierRegistry {
+	return policy.NewTierRegistry().
+		ForTier(domain.TierStandard, policy.ZeroFee{}).
+		ForTier(domain.TierPremium, policy.ZeroFee{}).
+		ForTier(domain.TierVIP, policy.ZeroFee{})
 }
 
 func newService() (*BankingService, *infrastructure.InMemoryLedgerStore) {
@@ -41,8 +43,8 @@ func newServiceWithFee(t *testing.T, fee string) (*BankingService, *infrastructu
 	if err != nil {
 		t.Fatalf("ParseMoney(%q): %v", fee, err)
 	}
-	registry := policy.NewFeePolicyRegistry()
-	registry.Set(domain.TierStandard, policy.FlatFee{amount.Currency(): amount})
+	registry := policy.StandardTierRegistry().
+		ForTier(domain.TierStandard, policy.FlatFee{amount.Currency(): amount})
 	store := infrastructure.NewInMemoryLedgerStore()
 	return NewBankingService(store, store, registry), store
 }

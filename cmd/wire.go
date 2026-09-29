@@ -26,16 +26,20 @@ var ledgerSet = wire.NewSet(
 )
 
 // feeSet binds the concrete registry to the interface the service declares.
+//
+// It provides through provideFeePolicies rather than the constructor directly:
+// wire cannot fill a variadic, and this deployment's price list belongs at the
+// wiring seam anyway.
 var feeSet = wire.NewSet(
-	policy.NewFeePolicyRegistry,
-	wire.Bind(new(app.FeePolicyRegistry), new(*policy.DefaultFeePolicyRegistry)),
+	provideFeePolicies,
+	wire.Bind(new(app.FeePolicyRegistry), new(*policy.TierRegistry)),
 )
 
 // initBank builds the service and everything under it.
 //
 // Anything needing a handle on the store itself would take a struct here
 // instead, via wire.Struct.
-func initBank() *app.BankingService {
+func initBank() (*app.BankingService, error) {
 	wire.Build(ledgerSet, feeSet, app.NewBankingService)
-	return nil
+	return nil, nil
 }

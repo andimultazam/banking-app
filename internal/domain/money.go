@@ -36,8 +36,8 @@ type Money struct {
 	currency Currency
 }
 
-// New builds Money from an amount already expressed in 1/scale units.
-func New(amount int64, currency Currency) (Money, error) {
+// NewMoney builds Money from an amount already expressed in 1/scale units.
+func NewMoney(amount int64, currency Currency) (Money, error) {
 	c, err := ParseCurrency(string(currency))
 	if err != nil {
 		return Money{}, err

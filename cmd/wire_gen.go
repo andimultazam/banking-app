@@ -20,11 +20,14 @@ import (
 //
 // Anything needing a handle on the store itself would take a struct here
 // instead, via wire.Struct.
-func initBank() *app.BankingService {
+func initBank() (*app.BankingService, error) {
 	inMemoryLedgerStore := infrastructure.NewInMemoryLedgerStore()
-	defaultFeePolicyRegistry := policy.NewFeePolicyRegistry()
-	bankingService := app.NewBankingService(inMemoryLedgerStore, inMemoryLedgerStore, defaultFeePolicyRegistry)
-	return bankingService
+	tierRegistry, err := provideFeePolicies()
+	if err != nil {
+		return nil, err
+	}
+	bankingService := app.NewBankingService(inMemoryLedgerStore, inMemoryLedgerStore, tierRegistry)
+	return bankingService, nil
 }
 
 // wire.go:
@@ -36,4 +39,10 @@ func initBank() *app.BankingService {
 var ledgerSet = wire.NewSet(infrastructure.NewInMemoryLedgerStore, wire.Bind(new(domain.AccountRepository), new(*infrastructure.InMemoryLedgerStore)), wire.Bind(new(domain.TransactionRepository), new(*infrastructure.InMemoryLedgerStore)))
 
 // feeSet binds the concrete registry to the interface the service declares.
-var feeSet = wire.NewSet(policy.NewFeePolicyRegistry, wire.Bind(new(app.FeePolicyRegistry), new(*policy.DefaultFeePolicyRegistry)))
+//
+// It provides through provideFeePolicies rather than the constructor directly:
+// wire cannot fill a variadic, and this deployment's price list belongs at the
+// wiring seam anyway.
+var feeSet = wire.NewSet(
+	provideFeePolicies, wire.Bind(new(app.FeePolicyRegistry), new(*policy.TierRegistry)),
+)
